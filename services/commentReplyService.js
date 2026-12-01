@@ -34,48 +34,12 @@ const { TOP_MODEL } = require('./models');
 const voiceService = require('./voiceService');
 const limiter = createHourlyLimiter(MAX_COMMENT_REPLIES_PER_HOUR);
 
-const escapeRe = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\async function claim(event, ownerId) {');
+const escapeRe = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The contact this commenter already is in the owner's chats (same id or username), or null. */
 async function knownPerson(ownerId, event) {
   const or = [{ senderId: event.fromId }];
-  if (event.fromUsername) or.push({ username: new RegExp(`^${escapeRe(event.fromUsername)}/**
- * Replies to comments on the account's own posts and reels ("Comment replies" switch, personal
- * and business). Personal accounts reply like the owner chatting with followers; business accounts
- * also answer questions from their business documents. For each new top-level comment from someone else:
- *  1. records it (a duplicate notification stops here),
- *  2. asks the AI for a short public reply in the account's voice, using its business documents,
- *     and, when the person wants details (price, link, booking), a DM with them,
- *  3. posts the reply under the comment and sends the DM as Instagram's "private reply".
- * Prices, links and contact details only go in the DM, never in the public reply.
- */
-const CommentReply = require('../models/CommentReply');
-const instagramService = require('./instagramService');
-const ai = require('./azureOpenAI');
-const ragService = require('./ragService');
-const workspaceFeatureService = require('./workspaceFeatureService');
-const { promptFor, personForComment } = require('../lib/commentPrompt');
-const UserMemory = require('../models/UserMemory');
-const PersonMemory = require('../models/PersonMemory');
-const CommentTrigger = require('../models/CommentTrigger');
-const PostAutomation = require('../models/PostAutomation');
-const codeWordFiles = require('./codeWordFiles');
-const {
-  whySkipComment,
-  parseCommentDecision,
-  createHourlyLimiter,
-  pickCodeWord,
-  codeWordDm,
-} = require('../lib/commentEvents');
-
-const DEFAULT_CODE_WORD_REPLY = 'Sent you a DM 💌';
-
-const MAX_COMMENT_REPLIES_PER_HOUR = Number(process.env.MAX_COMMENT_REPLIES_PER_HOUR) || 60;
-const { TOP_MODEL } = require('./models');
-const voiceService = require('./voiceService');
-const limiter = createHourlyLimiter(MAX_COMMENT_REPLIES_PER_HOUR);
-
-, 'i') });
+  if (event.fromUsername) or.push({ username: new RegExp(`^${escapeRe(event.fromUsername)}$`, 'i') });
   const mem = await UserMemory.findOne({ ownerId, $or: or }).lean().catch(() => null);
   if (!mem) return null;
   const doc = await PersonMemory.findOne({ ownerId, senderId: mem.senderId }).select('doc').lean().catch(() => null);
