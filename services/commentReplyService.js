@@ -40,9 +40,14 @@ const escapeRe = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 async function knownPerson(ownerId, event) {
   const or = [{ senderId: event.fromId }];
   if (event.fromUsername) or.push({ username: new RegExp(`^${escapeRe(event.fromUsername)}$`, 'i') });
-  const mem = await UserMemory.findOne({ ownerId, $or: or }).lean().catch(() => null);
+  const mem = await UserMemory.findOne({ ownerId, $or: or })
+    .lean()
+    .catch(() => null);
   if (!mem) return null;
-  const doc = await PersonMemory.findOne({ ownerId, senderId: mem.senderId }).select('doc').lean().catch(() => null);
+  const doc = await PersonMemory.findOne({ ownerId, senderId: mem.senderId })
+    .select('doc')
+    .lean()
+    .catch(() => null);
   return { mem, doc: doc?.doc || '' };
 }
 
@@ -60,13 +65,20 @@ async function answerCodeWord(event, record, rule, token) {
   const publicReply = rule.publicReply || DEFAULT_CODE_WORD_REPLY;
   const fileLink = codeWordFiles.fileUrl(rule.attachment);
   if (!rule.link && !fileLink) {
-    return finish(record, { status: 'failed', reason: `code word "${rule.keyword}" has no link or file to send`, needsOwner: true });
+    return finish(record, {
+      status: 'failed',
+      reason: `code word "${rule.keyword}" has no link or file to send`,
+      needsOwner: true,
+    });
   }
   const dm = codeWordDm(rule, fileLink);
   // The DM is what they asked for, so it goes first; the public reply is a courtesy
   const dmSent = Boolean(await instagramService.sendPrivateReply(event.commentId, dm, token));
   const replyCommentId = await instagramService.replyToComment(event.commentId, publicReply, token).catch(err => {
-    console.warn('⚠️ [Comments] Code word DM sent, but the public reply failed:', err.response?.data?.error?.message || err.message);
+    console.warn(
+      '⚠️ [Comments] Code word DM sent, but the public reply failed:',
+      err.response?.data?.error?.message || err.message,
+    );
     return null;
   });
   await CommentTrigger.updateOne({ _id: rule._id }, { $inc: { uses: 1 } });
@@ -112,11 +124,16 @@ async function handleComment(event, context) {
 
   try {
     if (codeWords) {
-      const rules = await CommentTrigger.find({ ownerId, active: true, mediaId: { $in: [event.mediaId || null, null] } }).lean();
+      const rules = await CommentTrigger.find({
+        ownerId,
+        active: true,
+        mediaId: { $in: [event.mediaId || null, null] },
+      }).lean();
       const rule = pickCodeWord(event.text, event.mediaId, rules);
       if (rule) return await answerCodeWord(event, record, rule, creatorAccessToken);
     }
-    if (!aiReplies) return finish(record, { status: 'skipped', reason: 'no code word, and AI comment replies are off' });
+    if (!aiReplies)
+      return finish(record, { status: 'skipped', reason: 'no code word, and AI comment replies are off' });
 
     const [media, rag, voice] = await Promise.all([
       event.mediaId ? instagramService.getMediaInfo(event.mediaId, creatorAccessToken) : null,
@@ -124,15 +141,29 @@ async function handleComment(event, context) {
         ? ragService.retrieve({ ownerId: ownerUser._id, incomingText: event.text }).catch(() => null)
         : null,
       // The owner's real texting voice, learned from their own messages (same as DM replies)
-      voiceService.getVoiceBlock({ ownerId, contactId: known?.mem?.senderId || event.fromId, creatorName: config.creatorName || 'You', incomingText: event.text }),
+      voiceService.getVoiceBlock({
+        ownerId,
+        contactId: known?.mem?.senderId || event.fromId,
+        creatorName: config.creatorName || 'You',
+        incomingText: event.text,
+      }),
     ]);
     const decision = parseCommentDecision(
       await ai.jsonWithFallback(
         TOP_MODEL,
-        promptFor({ config, event, caption: media?.caption || '', knowledge: rag?.context || '', postNotes: post?.instructions || '', voiceBlock: voice?.block || '', person: personForComment(known?.mem, known?.doc) }),
+        promptFor({
+          config,
+          event,
+          caption: media?.caption || '',
+          knowledge: rag?.context || '',
+          postNotes: post?.instructions || '',
+          voiceBlock: voice?.block || '',
+          person: personForComment(known?.mem, known?.doc),
+        }),
       ),
     );
-    if (decision.skip) return finish(record, { status: 'skipped', reason: 'AI chose not to reply', needsOwner: decision.needsOwner });
+    if (decision.skip)
+      return finish(record, { status: 'skipped', reason: 'AI chose not to reply', needsOwner: decision.needsOwner });
 
     const replyCommentId = await instagramService.replyToComment(
       event.commentId,
