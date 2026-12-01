@@ -1,0 +1,74 @@
+/* Looping phone demos (Settings > Features guides): each step fades in like a GIF frame */
+/* ---------- Phone demo (loops like a GIF) ---------- */
+.ad-phone {
+  position: relative; width: 220px; height: 340px; border-radius: 30px; padding: 10px;
+  background: #0b0b0f; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 12px 30px rgba(0, 0, 0, 0.35);
+}
+.ad-notch { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); width: 70px; height: 16px; border-radius: 0 0 12px 12px; background: #0b0b0f; z-index: 2; }
+.ad-screen {
+  height: 100%; border-radius: 22px; overflow: hidden; background: #000; color: #f5f5f5;
+  padding: 26px 10px 10px; display: flex; flex-direction: column; gap: 7px; font-size: 11px; line-height: 1.35;
+}
+.ad-post { display: grid; gap: 5px; }
+.ad-media {
+  height: 118px; border-radius: 10px; display: grid; place-items: center; font-size: 22px; color: rgba(255, 255, 255, 0.85);
+  background: linear-gradient(135deg, #f58529, #dd2a7b 45%, #8134af 75%, #515bd4);
+}
+.ad-media.small { height: 74px; font-size: 16px; }
+.ad-caption, .ad-comment p, .ad-reel p { margin: 0; }
+.ad-comment { display: flex; gap: 6px; align-items: flex-start; }
+.ad-comment.reply { padding-left: 18px; }
+.ad-avatar { flex: 0 0 18px; height: 18px; border-radius: 50%; background: #3a3a44; display: grid; place-items: center; font-size: 9px; font-weight: 700; }
+.ad-comment.reply .ad-avatar { background: #dd2a7b; }
+.ad-dm { margin-top: auto; border-top: 1px solid #222; padding-top: 6px; display: grid; gap: 5px; }
+.ad-dm-head { margin: 0; font-size: 10px; font-weight: 700; color: #aaa; }
+.ad-chat { display: flex; flex-direction: column; gap: 8px; height: 100%; }
+.ad-bubble { max-width: 80%; padding: 7px 10px; border-radius: 16px; }
+.ad-bubble.them { align-self: flex-start; background: #262629; }
+.ad-bubble.me { align-self: flex-end; background: #3d5afe; }
+.ad-bubble.small { padding: 5px 9px; }
+.ad-mine { position: relative; align-self: flex-end; display: flex; }
+.ad-reel { position: relative; align-self: flex-start; width: 70%; background: #262629; border-radius: 14px; padding: 6px; display: grid; gap: 5px; }
+.ad-react { position: absolute; bottom: -9px; right: -4px; font-size: 15px; background: #262629; border-radius: 999px; padding: 1px 4px; }
+.ad-react.small { font-size: 12px; bottom: -10px; left: -6px; right: auto; }
+.ad-seen { margin: 4px 0 0; align-self: flex-end; font-size: 9px; color: #999; }
+.ad-edited { color: #9aa0ff; }
+.ad-typing { display: inline-flex; gap: 3px; padding: 6px 9px; margin-left: 18px; border-radius: 12px; background: #262629; width: max-content; }
+.ad-typing i { width: 4px; height: 4px; border-radius: 50%; background: #aaa; animation: ad-dot 1s infinite; }
+.ad-typing i:nth-child(2) { animation-delay: 0.15s; }
+.ad-typing i:nth-child(3) { animation-delay: 0.3s; }
+
+/* Each step fades in at its moment of a 7 s loop, holds, then the whole demo resets */
+.ad-step { opacity: 0; animation: 7s ease-out infinite both; }
+.ad-step.s1 { animation-name: ad-in-1; }
+.ad-step.s2 { animation-name: ad-in-2; }
+.ad-step.s3 { animation-name: ad-in-3; }
+.ad-typing.s2 { animation-name: ad-typing; }
+@keyframes ad-in-1 { 0%, 8% { opacity: 0; transform: translateY(6px); } 14%, 92% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+@keyframes ad-in-2 { 0%, 28% { opacity: 0; transform: translateY(6px); } 34%, 92% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+@keyframes ad-in-3 { 0%, 50% { opacity: 0; transform: translateY(6px) scale(0.96); } 57%, 92% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+@keyframes ad-typing { 0%, 26% { opacity: 0; } 30%, 48% { opacity: 1; } 52%, 100% { opacity: 0; } }
+@keyframes ad-dot { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .ad-step, .ad-typing i { animation: none; opacity: 1; transform: none; }
+  .ad-typing { display: none; }
+}
+
+
+/* Extra demo pieces */
+.ad-typing.mine { align-self: flex-end; margin-left: 0; }
+.ad-card { display: grid; gap: 2px; padding: 8px 10px; border-radius: 12px; background: #1c1c22; border: 1px solid #2c2c36; font-size: 10.5px; }
+.ad-card b { font-size: 11px; }
+.ad-card span { color: #c9c9d1; }
+.ad-card.ok { border-color: rgba(48, 164, 108, 0.6); }
+.ad-card.warn { border-color: rgba(245, 166, 35, 0.6); }
+.ad-card.doc { border-style: dashed; }
+.ad-sticker { align-self: flex-end; display: grid; place-items: center; width: 92px; height: 92px; border-radius: 16px; background: #26262c; font-size: 44px; position: relative; }
+.ad-sticker small { position: absolute; bottom: 5px; right: 7px; font-size: 8px; font-weight: 800; color: #aaa; }
+.ad-chips { display: flex; gap: 5px; align-self: flex-end; }
+.ad-chips span { padding: 4px 8px; border-radius: 999px; border: 1px solid #3d5afe; color: #9aa6ff; font-size: 10px; }
+.ad-chips span.on { background: #3d5afe; color: #fff; }
+.ad-desktop { display: flex; flex-direction: column; gap: 8px; padding-top: 6px; }
+.ad-toast { display: grid; gap: 2px; padding: 9px 11px; border-radius: 12px; background: rgba(255, 255, 255, 0.1); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4); font-size: 10.5px; }
+.ad-toast span { color: #c9c9d1; }

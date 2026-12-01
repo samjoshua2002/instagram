@@ -149,6 +149,7 @@ export default function Sidebar() {
       { href: '/controls', label: 'Business Policy & Hours', icon: Sliders },
       { href: '/settings', label: 'Brand Voice & AI Model', icon: UserCheck },
       { href: '/relationships', label: on('humanHandoffInbox') ? 'Customer Inbox & Handoff' : 'Customer Inbox', icon: Inbox },
+      { href: '/automations', label: 'Comments & Automations', icon: Zap },
     ],
     personal: [
       { href: '/', label: 'Home', icon: HomeIcon },

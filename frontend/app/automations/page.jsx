@@ -1,75 +1,32 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { motion } from 'framer-motion';
-import { Zap } from 'lucide-react';
+import { Zap, Images, KeyRound, MessageSquareText, SlidersHorizontal } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { enterMotion } from '../lib/motion';
 import { isFeatureOn } from '../lib/workspaceFeatures';
 import PageHero from '../components/PageHero';
-import AutomationDemo from '../components/AutomationDemo';
-import { Switch } from '../components/ui/switch';
 import CodeWords from './CodeWords';
 import PostSettings from './PostSettings';
 import './automations.css';
 
 /**
- * Automations: what the bot does on its own besides DM replies, each with a short looping demo and
- * an on/off switch. Code words (comment a word, get a link by DM) are managed here too, and the
- * latest comments show what the bot did with each.
+ * Automations: set up what happens on your posts and reels, in three tabs.
+ *  - Posts & reels: each post's on/off, description for the AI, and its own code words
+ *  - Code words:    words that work on every post
+ *  - Comment log:   the latest comments and what the bot did
+ * Switching features on or off (with a demo of each) lives in Settings > Features.
  */
-const FEATURES = [
-  {
-    key: 'commentReplies',
-    demo: 'comment-answer',
-    title: 'Comment replies',
-    desc: 'Replies to comments on your posts, reels and Lives in your voice. Answers questions it knows (from your caption and saved documents) right in the comments; prices, links and anything private go to the commenter by DM. Skips spam and friends tagging friends.',
-  },
-  {
-    key: 'commentCodeWords',
-    demo: 'code-word',
-    title: 'Comment code words',
-    desc: 'Pick a word like LINK or GUIDE. Anyone who comments it gets your link or file (PDF, image, video) in their DMs, plus a short reply under their comment. Words set here work on every post; give a post its own words under "Your posts & reels".',
-  },
-  {
-    key: 'reelEmojiReactions',
-    demo: 'reel-reaction',
-    title: 'Reel reactions',
-    desc: 'When someone sends you a reel, the bot sometimes reacts with an emoji that fits it (😂 funny, 😢 sad, 😮 wild) and leaves the rest, like you would.',
-  },
+const TABS = [
+  ['posts', 'Posts & reels', Images],
+  ['codewords', 'Code words', KeyRound],
+  ['log', 'Comment log', MessageSquareText],
 ];
-
-const ACTIVITY = {
-  demo: 'activity',
-  title: 'Chat activity',
-  desc: 'Their reactions to your messages, when they read them, their edits, and which ig.me link brought them in are saved on the chat. An edit before the bot answers means it answers the new text. Always on; nothing is sent.',
-};
 
 const STATUS_LABEL = { replied: 'Replied', skipped: 'Skipped', failed: 'Failed', pending: 'Working' };
 const when = d => new Date(d).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
-
-function FeatureCard({ feature, isOn, onToggle, children }) {
-  return (
-    <section className="split-card au-card">
-      <AutomationDemo kind={feature.demo} label={`${feature.title} example`} />
-      <div className="au-info">
-        <div className="au-head">
-          <h2 className="ctl-title">{feature.title}</h2>
-          {onToggle ? (
-            <label className="au-switch">
-              <span>{isOn ? 'On' : 'Off'}</span>
-              <Switch checked={isOn} onCheckedChange={onToggle} aria-label={`${feature.title} on or off`} />
-            </label>
-          ) : (
-            <span className="au-always">Always on</span>
-          )}
-        </div>
-        <p className="au-desc">{feature.desc}</p>
-        {children}
-      </div>
-    </section>
-  );
-}
 
 function RecentComments({ API_BASE }) {
   const [items, setItems] = useState(null);
@@ -94,11 +51,22 @@ function RecentComments({ API_BASE }) {
   );
 }
 
+function FeatureState({ workspaceFeatures }) {
+  const parts = [
+    ['Comment replies', 'commentReplies'],
+    ['Code words', 'commentCodeWords'],
+  ].map(([label, key]) => `${label} ${isFeatureOn(workspaceFeatures, key) ? 'on' : 'off'}`);
+  return (
+    <p className="au-state">
+      {parts.join(' · ')}
+      <Link href="/settings/features" className="au-state-link"><SlidersHorizontal size={13} /> Turn on or off in Settings → Features</Link>
+    </p>
+  );
+}
+
 export default function AutomationsPage() {
-  const { API_BASE, showToast, workspaceFeatures, updateWorkspaceFeatures } = useApp();
-  const handleToggle = key => async on => {
-    if (await updateWorkspaceFeatures({ enabledFeatures: { [key]: on } })) showToast?.(on ? 'Turned on' : 'Turned off', 'success');
-  };
+  const { API_BASE, showToast, workspaceFeatures } = useApp();
+  const [tab, setTab] = useState('posts');
 
   return (
     <motion.div {...enterMotion} className="page-container split-page spx-page has-hero au">
@@ -107,26 +75,31 @@ export default function AutomationsPage() {
         icon={<Zap size={96} strokeWidth={2} />}
         eyebrow="Instagram"
         title="Automations"
-        desc="What the bot does for you beyond DMs: comment replies, code words that send your link, reel reactions. Each one shows how it looks; switch on what you want."
-        meta="Comments need your account connected again after this update"
+        desc="Set up what happens on your posts and reels: describe each one so the AI can answer and guide people, and add code words that send your link or file by DM."
       />
-      <div className="au-grid">
-        {FEATURES.map(f => (
-          <FeatureCard key={f.key} feature={f} isOn={isFeatureOn(workspaceFeatures, f.key)} onToggle={handleToggle(f.key)}>
-            {f.key === 'commentCodeWords' && <CodeWords API_BASE={API_BASE} showToast={showToast} />}
-          </FeatureCard>
+      <FeatureState workspaceFeatures={workspaceFeatures} />
+      <div className="au-tabs" role="tablist">
+        {TABS.map(([id, label, Icon]) => (
+          <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>
+            <Icon size={15} /> {label}
+          </button>
         ))}
-        <section className="split-card">
-          <h2 className="ctl-title">Your posts &amp; reels</h2>
-          <p className="au-desc">Each post and reel can have its own automation: switch it off, describe it so the AI can answer and guide people, and give it its own code words. Posts the AI could not answer for show under “Needs you”.</p>
-          <PostSettings API_BASE={API_BASE} showToast={showToast} />
-        </section>
-        <FeatureCard feature={ACTIVITY} />
-        <section className="split-card au-recent-card">
-          <h2 className="ctl-title">Latest comments</h2>
-          <RecentComments API_BASE={API_BASE} />
-        </section>
       </div>
+      <section className="split-card au-tab-body" role="tabpanel">
+        {tab === 'posts' && (
+          <>
+            <p className="au-desc">Pick a post to switch it off, describe it for the AI, or give it its own code words. Posts the AI couldn’t answer for are under “Needs you”.</p>
+            <PostSettings API_BASE={API_BASE} showToast={showToast} />
+          </>
+        )}
+        {tab === 'codewords' && (
+          <>
+            <p className="au-desc">These work on every post. Someone comments the word, they get your link or file in their DMs. For one post only, add it on that post instead.</p>
+            <CodeWords API_BASE={API_BASE} showToast={showToast} />
+          </>
+        )}
+        {tab === 'log' && <RecentComments API_BASE={API_BASE} />}
+      </section>
     </motion.div>
   );
 }

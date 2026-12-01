@@ -1,0 +1,19 @@
+/* Settings > Features: "See how it works" guide under a feature row */
+.fg-item { border-top: 1px solid var(--glass-border); }
+.fg-item:first-child { border-top: none; }
+.fg-item .fg-row { border-top: none; cursor: default; }
+.fg-toggle {
+  margin-top: 8px; display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px;
+  border-radius: 999px; border: 1px solid var(--glass-border); background: none;
+  color: var(--color-text-primary); font: inherit; font-size: 0.78rem; font-weight: 700; cursor: pointer;
+}
+.fg-toggle:hover { background: var(--color-surface-hover); }
+.fg-panel { display: grid; grid-template-columns: 220px 1fr; gap: 24px; align-items: center; padding: 4px 0 18px; }
+.fg-steps { display: grid; gap: 8px; align-content: start; }
+.fg-steps b { font-size: 0.9rem; color: var(--color-text-primary); }
+.fg-steps ol { margin: 0; padding-left: 18px; display: grid; gap: 6px; color: var(--color-text-secondary); font-size: 0.88rem; line-height: 1.5; }
+.fg-setup { justify-self: start; }
+@media (max-width: 700px) {
+  .fg-panel { grid-template-columns: 1fr; justify-items: center; }
+  .fg-steps { justify-self: stretch; }
+}
