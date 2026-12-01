@@ -1299,7 +1299,8 @@ router.get('/instagram/connect', oauthIpLimit, async (req, res) => {
     // scopes (instagram_basic, pages_*) are rejected by this app as "Invalid Scopes"
     const scopes = [
       'instagram_business_basic',
-      'instagram_business_manage_messages'
+      'instagram_business_manage_messages',
+      'instagram_business_manage_comments'
     ].join(',');
 
     const authUrl = `https://www.instagram.com/oauth/authorize?enable_fb_login=0&force_reauth=true&client_id=${metaAppId}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${encodeURIComponent(scopes)}&state=${encodeURIComponent(state)}`;
@@ -1581,7 +1582,7 @@ router.get('/instagram/callback', oauthIpLimit, async (req, res) => {
     if (facebookPageId) {
       try {
         await axios.post(`https://graph.facebook.com/v21.0/${facebookPageId}/subscribed_apps`, null, {
-          params: { subscribed_fields: 'messages,messaging_postbacks', access_token: linkedPageToken }
+          params: { subscribed_fields: 'messages,messaging_postbacks,comments', access_token: linkedPageToken }
         });
         console.log(`✅ [Meta OAuth] Page ${facebookPageId} subscribed to webhooks`);
       } catch (subErr) {
@@ -1591,7 +1592,7 @@ router.get('/instagram/callback', oauthIpLimit, async (req, res) => {
       // Instagram Login tokens subscribe the Instagram account itself (no Facebook Page involved)
       try {
         await axios.post('https://graph.instagram.com/v21.0/me/subscribed_apps', null, {
-          params: { subscribed_fields: 'messages,messaging_postbacks', access_token: linkedPageToken }
+          params: { subscribed_fields: 'messages,messaging_postbacks,comments', access_token: linkedPageToken }
         });
         console.log(`✅ [Instagram Login] @${instagramUsername} subscribed to webhooks`);
       } catch (subErr) {

@@ -38,7 +38,9 @@ async function withRetry(fn, maxRetries = 2, label = 'API call', { method = 'POS
       lastErr = err;
       if (!isRetryable(err, method) || attempt === maxRetries) break;
       const delay = baseDelayMs * Math.pow(2, attempt); // 1s, 2s
-      console.warn(`⚠️ [${label}] Network flake (attempt ${attempt + 1}), retrying in ${delay}ms… (${err.code || err.response?.status || err.message})`);
+      console.warn(
+        `⚠️ [${label}] Network flake (attempt ${attempt + 1}), retrying in ${delay}ms… (${err.code || err.response?.status || err.message})`,
+      );
       await new Promise(r => setTimeout(r, delay));
     }
   }
@@ -60,7 +62,7 @@ function isReplyToError(err) {
   return /reply_to|reply to|\bmid\b|message[_ ]?id/i.test(`${e.message || ''} ${e.error_user_msg || ''}`);
 }
 
-const authHeaders = (token) => ({ 'Content-Type': 'application/json', Authorization: `Bearer ${token}` });
+const authHeaders = token => ({ 'Content-Type': 'application/json', Authorization: `Bearer ${token}` });
 
 /**
  * The legacy admin bot's persona (ownerId null). Tenant personas are never used here,
@@ -80,7 +82,7 @@ const IMAGE_ECHO_KEY = '\u0000image';
  * Did a failed send maybe reach Meta anyway? Only when no answer came back after the request was
  * on its way (timeout, reset). Meta's own error replies and errors before sending mean "not sent".
  */
-const maybeDelivered = (err) => !!err && !err.response && !PRE_SEND_CODES.has(err.code);
+const maybeDelivered = err => !!err && !err.response && !PRE_SEND_CODES.has(err.code);
 
 class InstagramService {
   constructor() {
@@ -126,7 +128,8 @@ class InstagramService {
     const list = (this.unconfirmedTexts.get(recipientId) || []).filter(e => now - e.at < UNCONFIRMED_TTL_MS);
     list.push({ text: String(text).trim(), at: now });
     this.unconfirmedTexts.set(recipientId, list.slice(-5));
-    if (this.unconfirmedTexts.size > APP_SENT_MID_LIMIT) this.unconfirmedTexts.delete(this.unconfirmedTexts.keys().next().value);
+    if (this.unconfirmedTexts.size > APP_SENT_MID_LIMIT)
+      this.unconfirmedTexts.delete(this.unconfirmedTexts.keys().next().value);
   }
 
   /** True (and forgets it) when this text was just sent by the app without a confirmed message id. */
@@ -147,7 +150,13 @@ class InstagramService {
     if (!this.sendingTo.has(recipientId)) return Promise.resolve();
     return new Promise(resolve => {
       let finished = false;
-      const done = () => { if (!finished) { finished = true; clearTimeout(timer); resolve(); } };
+      const done = () => {
+        if (!finished) {
+          finished = true;
+          clearTimeout(timer);
+          resolve();
+        }
+      };
       const timer = setTimeout(done, maxMs);
       if (timer.unref) timer.unref();
       const list = this.sendWaiters.get(recipientId) || [];
@@ -212,15 +221,17 @@ class InstagramService {
   }
 
   async postTextMessage(recipientId, text, customToken = null, replyToMid = null) {
-    const token = customToken || await this.getAccessToken();
+    const token = customToken || (await this.getAccessToken());
     if (!token) {
-      console.warn("⚠️ Warning: Instagram Page Access Token not configured yet. Response stored in DB, but not sent via Graph API.");
-      return { success: false, reason: "No access token configured" };
+      console.warn(
+        '⚠️ Warning: Instagram Page Access Token not configured yet. Response stored in DB, but not sent via Graph API.',
+      );
+      return { success: false, reason: 'No access token configured' };
     }
 
     const isInstagramToken = token.startsWith('IG');
     const baseUrl = graphBaseUrl(token);
-    const accountId = (isInstagramToken || customToken) ? 'me' : await this.getAccountId();
+    const accountId = isInstagramToken || customToken ? 'me' : await this.getAccountId();
     const url = `${baseUrl}/${accountId}/messages`;
 
     const requestBody = {
@@ -229,7 +240,12 @@ class InstagramService {
     };
 
     // Attach swipe-to-reply quoted message if mid provided
-    if (replyToMid && replyToMid !== 'random_mid' && !replyToMid.startsWith('test_') && !replyToMid.startsWith('manual_')) {
+    if (
+      replyToMid &&
+      replyToMid !== 'random_mid' &&
+      !replyToMid.startsWith('test_') &&
+      !replyToMid.startsWith('manual_')
+    ) {
       requestBody.reply_to = { mid: replyToMid };
     }
 
@@ -240,9 +256,12 @@ class InstagramService {
       const response = await withRetry(
         () => axios.post(url, requestBody, axiosConfig),
         2,
-        `sendTextMessage → ${recipientId}`
+        `sendTextMessage → ${recipientId}`,
       );
-      console.log(`📤 Message sent successfully to ${recipientId} (swipe-reply: ${!!requestBody.reply_to}):`, response.data);
+      console.log(
+        `📤 Message sent successfully to ${recipientId} (swipe-reply: ${!!requestBody.reply_to}):`,
+        response.data,
+      );
       return { success: true, data: response.data };
     } catch (error) {
       // Resend without reply_to only when Meta rejected the quoted mid itself
@@ -252,7 +271,7 @@ class InstagramService {
           const retryRes = await withRetry(
             () => axios.post(url, requestBody, axiosConfig),
             1,
-            `sendTextMessage fallback → ${recipientId}`
+            `sendTextMessage fallback → ${recipientId}`,
           );
           console.log(`📤 Standard message sent successfully (fallback):`, retryRes.data);
           return { success: true, data: retryRes.data };
@@ -274,16 +293,20 @@ class InstagramService {
    * Send a sticker or meme image attachment
    */
   sendImageMessage(recipientId, imageUrl, customToken = null, replyToMid = null) {
-    return this.trackSend(recipientId, () => this.postImageMessage(recipientId, imageUrl, customToken, replyToMid), IMAGE_ECHO_KEY);
+    return this.trackSend(
+      recipientId,
+      () => this.postImageMessage(recipientId, imageUrl, customToken, replyToMid),
+      IMAGE_ECHO_KEY,
+    );
   }
 
   async postImageMessage(recipientId, imageUrl, customToken = null, replyToMid = null) {
-    const token = customToken || await this.getAccessToken();
+    const token = customToken || (await this.getAccessToken());
     if (!token || !imageUrl) return { success: false };
 
     const isInstagramToken = token.startsWith('IG');
     const baseUrl = graphBaseUrl(token);
-    const accountId = (isInstagramToken || customToken) ? 'me' : await this.getAccountId();
+    const accountId = isInstagramToken || customToken ? 'me' : await this.getAccountId();
     const url = `${baseUrl}/${accountId}/messages`;
 
     const requestBody = {
@@ -291,9 +314,9 @@ class InstagramService {
       message: {
         attachment: {
           type: 'image',
-          payload: { url: imageUrl, is_reusable: true }
-        }
-      }
+          payload: { url: imageUrl, is_reusable: true },
+        },
+      },
     };
 
     if (replyToMid && !replyToMid.startsWith('test_')) {
@@ -306,7 +329,7 @@ class InstagramService {
       const response = await withRetry(
         () => axios.post(url, requestBody, axiosConfig),
         2,
-        `sendImageMessage → ${recipientId}`
+        `sendImageMessage → ${recipientId}`,
       );
       console.log(`🖼️ [Sticker/Image Sent] to ${recipientId}:`, response.data);
       return { success: true, data: response.data };
@@ -318,7 +341,7 @@ class InstagramService {
           const r2 = await withRetry(
             () => axios.post(url, requestBody, axiosConfig),
             1,
-            `sendImageMessage fallback → ${recipientId}`
+            `sendImageMessage fallback → ${recipientId}`,
           );
           return { success: true, data: r2.data };
         } catch (e2) {
@@ -333,26 +356,27 @@ class InstagramService {
    * Send typing indicator to create a realistic chatting effect
    */
   async sendSenderAction(recipientId, action = 'typing_on', customToken = null) {
-    const token = customToken || await this.getAccessToken();
+    const token = customToken || (await this.getAccessToken());
     if (!token) return;
 
     const isInstagramToken = token.startsWith('IG');
     const baseUrl = graphBaseUrl(token);
-    const accountId = (isInstagramToken || customToken) ? 'me' : await this.getAccountId();
+    const accountId = isInstagramToken || customToken ? 'me' : await this.getAccountId();
     const url = `${baseUrl}/${accountId}/messages`;
 
     try {
       await withRetry(
-        () => axios.post(
-          url,
-          { recipient: { id: recipientId }, sender_action: action },
-          {
-            headers: authHeaders(token),
-            timeout: 6000, // shorter timeout for typing indicator — not critical
-          }
-        ),
+        () =>
+          axios.post(
+            url,
+            { recipient: { id: recipientId }, sender_action: action },
+            {
+              headers: authHeaders(token),
+              timeout: 6000, // shorter timeout for typing indicator — not critical
+            },
+          ),
         1, // only 1 retry for typing indicator
-        `sendSenderAction (${action})`
+        `sendSenderAction (${action})`,
       );
     } catch (err) {
       // Silent catch — typing indicator is non-critical
@@ -366,20 +390,110 @@ class InstagramService {
    * as ❤️ instead and not tried again. Takes a reaction name or an emoji.
    * Returns the reaction that was sent ('love', 'laugh', ...) or false.
    */
-  async sendMessageReaction(recipientId, messageId, reaction = 'love', customToken = null) {
-    const token = customToken || await this.getAccessToken();
+  async sendMessageReaction(
+    recipientId,
+    messageId,
+    reaction = 'love',
+    customToken = null,
+    { fallbackToLove = true } = {},
+  ) {
+    const token = customToken || (await this.getAccessToken());
     if (!token || !messageId) return false;
     const { toReaction } = require('../lib/humanPacing');
     let wanted = toReaction(reaction) || 'love';
-    if (unsupportedReactions.has(wanted)) wanted = 'love';
-    const target = (token.startsWith('IG') || customToken) ? 'me' : await this.getAccountId();
+    if (unsupportedReactions.has(wanted)) {
+      if (!fallbackToLove) return false;
+      wanted = 'love';
+    }
+    const target = token.startsWith('IG') || customToken ? 'me' : await this.getAccountId();
     const result = await this.postReaction(recipientId, messageId, wanted, token, target);
     if (result === 'ok') return wanted;
     if (result !== 'refused' || wanted === 'love') return false;
     // Instagram answered "no" to this reaction name (not a network problem): ❤️ from now on
     unsupportedReactions.add(wanted);
+    if (!fallbackToLove) {
+      console.warn(`⚠️ [Reaction] Instagram refused "${wanted}"; sent nothing.`);
+      return false;
+    }
     console.warn(`⚠️ [Reaction] Instagram refused "${wanted}"; sending ❤️ instead (and from now on).`);
     return (await this.postReaction(recipientId, messageId, 'love', token, target)) === 'ok' ? 'love' : false;
+  }
+
+  /** Public reply under a comment on the account's post or reel. Returns the new comment id. */
+  async replyToComment(commentId, message, token) {
+    const res = await withRetry(
+      () =>
+        axios.post(
+          `${graphBaseUrl(token)}/${encodeURIComponent(commentId)}/replies`,
+          { message },
+          { headers: authHeaders(token), timeout: TIMEOUT_MS },
+        ),
+      2,
+      `replyToComment → ${commentId}`,
+    );
+    return res.data?.id || null;
+  }
+
+  /**
+   * Private reply: one DM to the person who wrote the comment (Meta allows one per comment, within
+   * 7 days of it). Returns the message id.
+   */
+  async sendPrivateReply(commentId, text, token) {
+    const res = await withRetry(
+      () =>
+        axios.post(
+          `${graphBaseUrl(token)}/me/messages`,
+          { recipient: { comment_id: commentId }, message: { text } },
+          { headers: authHeaders(token), timeout: TIMEOUT_MS },
+        ),
+      2,
+      `sendPrivateReply → ${commentId}`,
+    );
+    return res.data?.message_id || null;
+  }
+
+  /** The account's latest posts and reels (newest first), or [] when Instagram refuses. */
+  async listMedia(token, limit = 50) {
+    try {
+      const res = await withRetry(
+        () => axios.get(`${graphBaseUrl(token)}/me/media`, {
+          params: { fields: 'id,caption,media_type,media_product_type,thumbnail_url,media_url,permalink,timestamp,comments_count', limit },
+          headers: authHeaders(token),
+          timeout: TIMEOUT_MS,
+        }),
+        2,
+        'listMedia',
+        { method: 'GET' },
+      );
+      return Array.isArray(res.data?.data) ? res.data.data : [];
+    } catch (err) {
+      console.warn('⚠️ [Media] Could not list posts:', err.response?.data?.error?.message || err.message);
+      return [];
+    }
+  }
+
+  /** Caption and type of the post or reel (null when Instagram doesn't give them). */
+  async getMediaInfo(mediaId, token) {
+    try {
+      const res = await withRetry(
+        () =>
+          axios.get(`${graphBaseUrl(token)}/${encodeURIComponent(mediaId)}`, {
+            params: { fields: 'caption,media_type,permalink' },
+            headers: authHeaders(token),
+            timeout: TIMEOUT_MS,
+          }),
+        2,
+        `getMediaInfo → ${mediaId}`,
+        { method: 'GET' },
+      );
+      return {
+        caption: res.data?.caption || '',
+        mediaType: res.data?.media_type || '',
+        permalink: res.data?.permalink || '',
+      };
+    } catch {
+      return null;
+    }
   }
 
   /** One reaction request: 'ok', 'refused' (Instagram said 400 / bad request) or 'failed'. */
@@ -387,11 +501,12 @@ class InstagramService {
     const url = `${graphBaseUrl(token)}/${target}/messages`;
     try {
       await withRetry(
-        () => axios.post(
-          url,
-          { recipient: { id: recipientId }, sender_action: 'react', payload: { message_id: messageId, reaction } },
-          { headers: authHeaders(token), timeout: TIMEOUT_MS },
-        ),
+        () =>
+          axios.post(
+            url,
+            { recipient: { id: recipientId }, sender_action: 'react', payload: { message_id: messageId, reaction } },
+            { headers: authHeaders(token), timeout: TIMEOUT_MS },
+          ),
         2,
         `sendMessageReaction → ${recipientId}`,
       );
@@ -400,7 +515,9 @@ class InstagramService {
     } catch (err) {
       // Logged (not swallowed) so a permission or format problem shows up instead of failing quietly
       const apiErr = err.response?.data?.error;
-      console.warn(`⚠️ [Reaction Failed] ${reaction}: ${err.response?.status || ''} ${apiErr?.message || err.message}`.trim());
+      console.warn(
+        `⚠️ [Reaction Failed] ${reaction}: ${err.response?.status || ''} ${apiErr?.message || err.message}`.trim(),
+      );
       return err.response?.status === 400 ? 'refused' : 'failed';
     }
   }
@@ -409,20 +526,21 @@ class InstagramService {
    * Fetch user profile (username, name, profile pic) from Graph API
    */
   async getUserProfile(senderId, customToken = null) {
-    const token = customToken || await this.getAccessToken();
+    const token = customToken || (await this.getAccessToken());
     if (!token) return null;
 
     try {
       const url = `${graphBaseUrl(token)}/${senderId}`;
       const res = await withRetry(
-        () => axios.get(url, {
-          params: { fields: 'name,username,profile_pic' },
-          headers: { Authorization: `Bearer ${token}` },
-          timeout: TIMEOUT_MS,
-        }),
+        () =>
+          axios.get(url, {
+            params: { fields: 'name,username,profile_pic' },
+            headers: { Authorization: `Bearer ${token}` },
+            timeout: TIMEOUT_MS,
+          }),
         2,
         `getUserProfile → ${senderId}`,
-        { method: 'GET' }
+        { method: 'GET' },
       );
       return res.data;
     } catch (err) {

@@ -49,6 +49,15 @@ const MessageSchema = new mongoose.Schema({
     type: Date,
     default: Date.now,
   },
+  // From Instagram notifications: their reaction to this message, when they read it, their edits
+  theirReaction: {
+    reaction: { type: String, default: '' },
+    emoji: { type: String, default: '' },
+    at: { type: Date, default: null },
+  },
+  seenAt: { type: Date, default: null },
+  editedAt: { type: Date, default: null },
+  editCount: { type: Number, default: 0 },
   // Who really wrote it, recorded when it is saved (detectors can't tell on short texts later):
   //  contact            their message
   //  human              the owner typed it

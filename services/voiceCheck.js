@@ -103,8 +103,10 @@ async function judge({ draft, incoming = '', style = '', creatorName = 'the owne
   const task = ai.jsonWithFallback(FAST(), [
     { role: 'system', content: `You check if a draft Instagram DM really sounds like ${creatorName} wrote it, using ${creatorName}'s REAL messages below.
 Judge only how it is written: length, words and slang, language mix, casing, punctuation, emoji, warmth, how direct. Not the facts.
+Judge by how OFTEN they do things, not by their most striking messages. Most real messages are plain: short, clean, a fragment of a longer thought sent as its own message, with no slang, no Tanglish and no typos. That is normal for them and scores high.
+Never mark a draft down for MISSING a habit they only sometimes have (Tanglish, typos, caps, emoji, slang), for being short, or for lacking context. Mark it down only for what they rarely or never do: much longer or more polished than any of their messages, bot phrases ("hey there", "let me know", "I'd love to"), a language, emoji, punctuation or casing habit that does not appear in their messages, or a habit overdone far beyond how often they use it.
 Score 0-100: 100 = their friends could never tell; 50 = a bit off; 0 = obviously a bot.
-List the concrete differences (max 3, short), e.g. "too long", "too formal", "uses 'hey there', you say 'oii'", "no Tanglish, you always mix".
+List the concrete differences (max 3, short), e.g. "too long", "too formal", "uses 'hey there', you say 'oii'", "Tanglish in every line, you rarely mix".
 JSON only: {"score": n, "issues": ["..."]}` },
     { role: 'user', content: `${creatorName.toUpperCase()}'S REAL MESSAGES:\n${String(style).slice(0, 3500)}\n\n${incoming ? `THEY SENT: ${String(incoming).slice(0, 400)}\n` : ''}DRAFT: ${String(draft).slice(0, 600)}` },
   ]).then(out => ({ out }), () => ({ failed: true }));

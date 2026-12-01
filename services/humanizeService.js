@@ -141,9 +141,30 @@ function bubbleGapMs() {
   return 300 + Math.floor(Math.random() * 300);
 }
 
-// Reel reaction that fits the contact's tone: kind contacts (roastiness < 20) get a heart, everyone else a laugh
-function reelReactionEmoji(roastiness) {
-  return Number.isFinite(roastiness) && roastiness < 20 ? '❤️' : '😂';
+// Share of shared reels that get a reaction at all: people don't double tap every reel they're sent
+const REEL_REACT_CHANCE = 0.45;
+const ROASTY_FRIEND = 50;
+// First match wins, so "miss you 💔" is sad, not love
+const REEL_MOODS = [
+  ['😂', /😂|🤣|💀|😭|☠️|\b(?:lol|lmao|haha+|funny|meme|pov|bro|me when|dead|joke|prank)\b/i],
+  ['😢', /💔|🥺|😢|\b(?:sad|miss(?:ing)?|cry(?:ing)?|alone|lonely|heartbreak|grief|rip)\b/i],
+  ['😮', /🤯|😱|😳|\b(?:insane|crazy|wtf|unbelievable|how did|wild|shocking|omg)\b/i],
+  ['👍', /🔥|💯|💪|\b(?:gym|goals?|skills?|workout|fit|talent|beast|car|build)\b/i],
+  ['❤️', /❤️|😍|🥰|\b(?:cute|cutest|love|couple|baby|puppy|dog|cat|kitten|aww+)\b/i],
+];
+const NO_CLUE_PICKS = ['😂', '😮', '❤️', '👍'];
+
+/**
+ * The emoji to react to a shared reel with, or null to leave it (most reels). Read from the caption
+ * when it says something; with no clue a roasting friend gets a laugh, anyone else a varied pick.
+ * `roll` and `pick` are 0..1 randoms (passed in by tests).
+ */
+function planReelReaction({ caption = '', roastiness, roll = Math.random(), pick = Math.random() } = {}) {
+  if (roll >= REEL_REACT_CHANCE) return null;
+  const mood = REEL_MOODS.find(([, re]) => re.test(String(caption)));
+  if (mood) return mood[0];
+  if (Number.isFinite(roastiness) && roastiness >= ROASTY_FRIEND) return '😂';
+  return NO_CLUE_PICKS[Math.min(NO_CLUE_PICKS.length - 1, Math.floor(pick * NO_CLUE_PICKS.length))];
 }
 
-module.exports = { humanizeReply, splitIntoBubbles, expandDirectives, bubbleGapMs, reelReactionEmoji, MAX_BUBBLES };
+module.exports = { humanizeReply, splitIntoBubbles, expandDirectives, bubbleGapMs, planReelReaction, REEL_REACT_CHANCE, MAX_BUBBLES };

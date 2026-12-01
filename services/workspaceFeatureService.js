@@ -13,7 +13,7 @@ const llmAdapter = require('./llmAdapter');
 const FEATURE_KEYS = [
   'antiAiHumanMimicry', 'reelEmojiReactions', 'mediaStickerVault', 'ragKnowledgeBase',
   'leadExtraction', 'bookingScheduler', 'humanHandoffInbox', 'multiLanguageMirroring',
-  'byoLlmCustomEndpoint', 'desktopPushAlerts',
+  'byoLlmCustomEndpoint', 'desktopPushAlerts', 'commentReplies', 'commentCodeWords',
 ];
 
 // What each mode turns on when selected (byoLlmCustomEndpoint is kept as the user set it)
@@ -21,17 +21,17 @@ const MODE_PRESETS = {
   personal: {
     antiAiHumanMimicry: true, reelEmojiReactions: true, mediaStickerVault: true, ragKnowledgeBase: false,
     leadExtraction: false, bookingScheduler: false, humanHandoffInbox: true, multiLanguageMirroring: true,
-    desktopPushAlerts: true,
+    desktopPushAlerts: true, commentReplies: true, commentCodeWords: true,
   },
   business: {
     antiAiHumanMimicry: true, reelEmojiReactions: false, mediaStickerVault: false, ragKnowledgeBase: true,
     leadExtraction: true, bookingScheduler: true, humanHandoffInbox: true, multiLanguageMirroring: true,
-    desktopPushAlerts: true,
+    desktopPushAlerts: true, commentReplies: true, commentCodeWords: true,
   },
   hybrid: {
     antiAiHumanMimicry: true, reelEmojiReactions: true, mediaStickerVault: true, ragKnowledgeBase: true,
     leadExtraction: true, bookingScheduler: true, humanHandoffInbox: true, multiLanguageMirroring: true,
-    desktopPushAlerts: true,
+    desktopPushAlerts: true, commentReplies: true, commentCodeWords: true,
   },
 };
 

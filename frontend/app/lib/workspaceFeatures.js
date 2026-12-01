@@ -21,6 +21,8 @@ export const FEATURE_GROUPS = [
     title: 'Business tools',
     features: [
       { key: 'ragKnowledgeBase', label: 'Document knowledge vault (RAG)', hint: 'Answer from your uploaded menus, price lists and policies.' },
+      { key: 'commentReplies', label: 'Comment replies', hint: 'Reply to comments on your posts and reels; prices and links go to the commenter by DM.' },
+      { key: 'commentCodeWords', label: 'Comment code words', hint: 'Someone comments your code word (e.g. LINK): they get your link by DM.' },
       { key: 'leadExtraction', label: 'Lead extraction', hint: 'Pick out names, phone numbers and buying intent from chats.' },
       { key: 'bookingScheduler', label: 'Booking scheduler', hint: 'Offer open slots and take appointments inside the DM.' },
       { key: 'humanHandoffInbox', label: 'Human handoff inbox', hint: 'Pause the bot and flag the chat when a person needs you.' },

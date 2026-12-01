@@ -103,6 +103,12 @@ test('the reaction request uses Meta\'s documented shape; a refused reaction fal
     sent.length = 0;
     assert.equal(await svc.sendMessageReaction('r1', 'mid.3', 'wow', 'IGQVJtest'), 'love');
     assert.deepEqual(sent.map(b => b.payload.reaction), ['love'], 'wow is not tried again');
+    sent.length = 0;
+    assert.equal(await svc.sendMessageReaction('r1', 'mid.3b', 'wow', 'IGQVJtest', { fallbackToLove: false }), false);
+    assert.deepEqual(sent, [], 'reels: a refused reaction sends nothing, not a stand-in ❤️');
+    axios.post = refuse('like');
+    assert.equal(await svc.sendMessageReaction('r1', 'mid.3c', '👍', 'IGQVJtest', { fallbackToLove: false }), false);
+    assert.deepEqual(sent.map(b => b.payload.reaction), ['like'], 'refused on first try: no ❤️ retry');
     axios.post = async () => { const e = new Error('down'); e.code = 'ECONNRESET'; throw e; };
     assert.equal(await svc.sendMessageReaction('r1', 'mid.4', 'love', 'IGQVJtest'), false);
     assert.equal(await svc.sendMessageReaction('r1', '', 'love', 'IGQVJtest'), false, 'no message id: nothing to react to');

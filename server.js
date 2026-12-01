@@ -1,4 +1,12 @@
 require('dotenv').config();
+const { checkWebhookEvent } = require('./lib/webhookSchema');
+const { extractCommentEvents } = require('./lib/commentEvents');
+const { classifyMessagingEvent } = require('./lib/messagingEvents');
+const messagingEventsService = require('./services/messagingEventsService');
+const commentReplyService = require('./services/commentReplyService');
+// Structured JSON logs in production (all console.* calls included); readable console locally
+const { setupLogging, httpLogger } = require('./lib/logger');
+const { json: jsonLogs } = setupLogging();
 const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
@@ -41,7 +49,7 @@ const { commitsOwner, holdingReply, asksForCommitment } = require('./services/im
 const SharedItem = require('./models/SharedItem');
 const stickerService = require('./services/stickerService');
 const socialGraphService = require('./services/socialGraphService');
-const { humanizeReply, splitIntoBubbles, bubbleGapMs, reelReactionEmoji } = require('./services/humanizeService');
+const { humanizeReply, splitIntoBubbles, bubbleGapMs, planReelReaction } = require('./services/humanizeService');
 const { shouldSendAiTextReply, preferencesForMode, routingAfterMode } = require('./lib/replyPolicy');
 // the one "does the AI reply to this person?" rule, shared with the frontend pages
 const { aiRepliesTo, whyQuiet } = require('./frontend/app/lib/aiReplyRules');
@@ -51,17 +59,41 @@ const redisService = require('./services/redisService');
 const cryptoService = require('./services/cryptoService');
 const { getUserInstagramToken, getOwnerSendToken, setUserInstagram } = require('./services/instagramTokenService');
 const {
-  isProduction, checkMetaSignature, resolveInsideDir, isHttpUrl, randomFilename, serializePersona,
-  validatePersonaUpdate, ownerFilter, contactKey, cleanPhotoIds, cleanInterviewHistory,
+  isProduction,
+  checkMetaSignature,
+  resolveInsideDir,
+  isHttpUrl,
+  randomFilename,
+  serializePersona,
+  validatePersonaUpdate,
+  ownerFilter,
+  contactKey,
+  cleanPhotoIds,
+  cleanInterviewHistory,
 } = require('./lib/serverSecurity');
 const { router: authRouter, requireAuth } = require('./routes/auth');
 const authService = require('./services/authService');
 const { rateLimit, MINUTE } = require('./services/rateLimiter');
 
 // Per-IP limits for the public (no login) endpoints other than the Meta webhook
-const publicLimiter = rateLimit({ name: 'public', windowMs: MINUTE, max: 60, message: 'Too many requests. Please slow down.' });
-const imageProxyLimiter = rateLimit({ name: 'image-proxy', windowMs: MINUTE, max: 300, message: 'Too many requests. Please slow down.' });
-const metaCallbackLimiter = rateLimit({ name: 'meta-callback', windowMs: 15 * MINUTE, max: 30, message: 'Too many requests. Please try again later.' });
+const publicLimiter = rateLimit({
+  name: 'public',
+  windowMs: MINUTE,
+  max: 60,
+  message: 'Too many requests. Please slow down.',
+});
+const imageProxyLimiter = rateLimit({
+  name: 'image-proxy',
+  windowMs: MINUTE,
+  max: 300,
+  message: 'Too many requests. Please slow down.',
+});
+const metaCallbackLimiter = rateLimit({
+  name: 'meta-callback',
+  windowMs: 15 * MINUTE,
+  max: 30,
+  message: 'Too many requests. Please try again later.',
+});
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -74,23 +106,34 @@ connectDB().then(async () => {
   // server setting GIPHY_API_KEY is used instead.
   try {
     const LEGACY_GIPHY_SHA256 = 'b9f46622315b13b312c8749a6b2efda7fd2fbc744c3d8dc1270de6073e8be0a7';
-    const withKey = await PersonaConfig.find({ giphyApiKey: { $nin: [null, ''] } }).select('giphyApiKey').lean();
-    const legacyIds = withKey.filter(c => crypto.createHash('sha256').update(String(c.giphyApiKey)).digest('hex') === LEGACY_GIPHY_SHA256).map(c => c._id);
+    const withKey = await PersonaConfig.find({ giphyApiKey: { $nin: [null, ''] } })
+      .select('giphyApiKey')
+      .lean();
+    const legacyIds = withKey
+      .filter(c => crypto.createHash('sha256').update(String(c.giphyApiKey)).digest('hex') === LEGACY_GIPHY_SHA256)
+      .map(c => c._id);
     if (legacyIds.length) {
       await PersonaConfig.updateMany({ _id: { $in: legacyIds } }, { $set: { giphyApiKey: '' } });
       console.log(`🔧 [Migration] Cleared the old built-in GIPHY key from ${legacyIds.length} creator settings.`);
     }
-  } catch (e) { console.warn('GIPHY key cleanup note:', e.message); }
+  } catch (e) {
+    console.warn('GIPHY key cleanup note:', e.message);
+  }
   await repointDeadBuiltInGifs();
   // Vault items owned only by a username get the account id once: ownership is now the account id
   // only (usernames can change and be reused), so they would otherwise disappear from the vault
   try {
-    const legacyMediaNames = await MediaVault.distinct('ownerUsername', { ownerId: null, ownerUsername: { $nin: [null, ''] } });
+    const legacyMediaNames = await MediaVault.distinct('ownerUsername', {
+      ownerId: null,
+      ownerUsername: { $nin: [null, ''] },
+    });
     for (const uname of legacyMediaNames) {
       const u = await User.findOne({ username: uname }).select('_id').lean();
       if (u) await MediaVault.updateMany({ ownerId: null, ownerUsername: uname }, { $set: { ownerId: u._id } });
     }
-  } catch (e) { console.warn('Vault owner backfill note:', e.message); }
+  } catch (e) {
+    console.warn('Vault owner backfill note:', e.message);
+  }
 });
 
 // Built-in GIFs GIPHY took down (404 or "content not available") were replaced in stickerService;
@@ -109,7 +152,7 @@ async function repointDeadBuiltInGifs() {
   for (const [oldId, newId] of Object.entries(DEAD_GIF_REPLACEMENTS)) {
     const r = await MediaVault.updateMany(
       { url: `https://media.giphy.com/media/${oldId}/giphy.gif` },
-      { $set: { url: `https://media.giphy.com/media/${newId}/giphy.gif` } }
+      { $set: { url: `https://media.giphy.com/media/${newId}/giphy.gif` } },
     ).catch(() => ({ modifiedCount: 0 }));
     moved += r.modifiedCount || 0;
   }
@@ -129,7 +172,7 @@ function escapeRegex(string) {
 // =========================================================================
 const userMediaTracker = new Map(); // contact key -> { textCountSinceMedia: number, lastMediaTime: number }
 const mediaTimestampsByOwner = new Map(); // owner -> sliding 1-hour window of media sent (Meta's limit is per account)
-const mediaOwnerOf = (key) => String(key).split(':')[0];
+const mediaOwnerOf = key => String(key).split(':')[0];
 
 // Keeps the per-contact tracker from growing forever: drop the oldest entries past 5000
 function trimMediaTracker() {
@@ -147,7 +190,9 @@ function canSendMedia(senderId, isExplicitRequest = false) {
   if (stamps.length === 0) mediaTimestampsByOwner.delete(owner);
   // Hard cap to safeguard API quota
   if (stamps.length >= 60) {
-    console.log(`🛡️ [Media Governor]: Hourly limit reached for this account (${stamps.length}/60 per hour). Suppressing media attachment.`);
+    console.log(
+      `🛡️ [Media Governor]: Hourly limit reached for this account (${stamps.length}/60 per hour). Suppressing media attachment.`,
+    );
     return false;
   }
   // If user explicitly asks ("send a gif", "send meme"), allow immediately
@@ -156,7 +201,9 @@ function canSendMedia(senderId, isExplicitRequest = false) {
   // Conversational pacing: at least 2 plain text replies before another GIF
   const tracker = userMediaTracker.get(senderId) || { textCountSinceMedia: 3, lastMediaTime: 0 };
   if (tracker.textCountSinceMedia < 2) {
-    console.log(`🛡️ [Media Governor]: User ${senderId} has only received ${tracker.textCountSinceMedia} text reply since last media (minimum 2 required). Suppressing media.`);
+    console.log(
+      `🛡️ [Media Governor]: User ${senderId} has only received ${tracker.textCountSinceMedia} text reply since last media (minimum 2 required). Suppressing media.`,
+    );
     return false;
   }
   return true;
@@ -194,10 +241,17 @@ const storage = multer.diskStorage({
   filename: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase() || '.gif';
     cb(null, randomFilename('media-', ext));
-  }
+  },
 });
 // Only media files: an uploaded .html or .svg would run scripts on this origin
-const UPLOAD_TYPES = { '.gif': 'image/gif', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.mp4': 'video/mp4' };
+const UPLOAD_TYPES = {
+  '.gif': 'image/gif',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.mp4': 'video/mp4',
+};
 const upload = multer({
   storage,
   limits: { fileSize: 15 * 1024 * 1024 }, // 15MB limit
@@ -206,7 +260,7 @@ const upload = multer({
     const ok = UPLOAD_TYPES[ext] && UPLOAD_TYPES[ext] === (file.mimetype || '').toLowerCase();
     if (!ok) req.uploadRejected = true;
     cb(null, !!ok);
-  }
+  },
 });
 // The browser picks both the file name and the type, so the file's real first bytes are checked too
 function fileMatchesType(filePath, mime) {
@@ -216,44 +270,66 @@ function fileMatchesType(filePath, mime) {
     head = Buffer.alloc(12);
     fs.readSync(fd, head, 0, 12, 0);
     fs.closeSync(fd);
-  } catch (e) { return false; }
+  } catch (e) {
+    return false;
+  }
   const ascii = (a, b) => head.slice(a, b).toString('latin1');
   switch (mime) {
-    case 'image/gif': return ascii(0, 4) === 'GIF8';
-    case 'image/jpeg': return head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
-    case 'image/png': return head.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
-    case 'image/webp': return ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP';
-    case 'video/mp4': return ascii(4, 8) === 'ftyp';
-    default: return false;
+    case 'image/gif':
+      return ascii(0, 4) === 'GIF8';
+    case 'image/jpeg':
+      return head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+    case 'image/png':
+      return head.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    case 'image/webp':
+      return ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP';
+    case 'video/mp4':
+      return ascii(4, 8) === 'ftyp';
+    default:
+      return false;
   }
 }
 
 // Middleware
 app.enable('trust proxy');
+app.use(require('./lib/securityHeaders').securityHeaders());
+if (jsonLogs) app.use(httpLogger());
 app.use(cors());
 // Keep the raw body so the Meta webhook signature can be checked byte-for-byte
-app.use(express.json({ limit: '25mb', verify: (req, res, buf) => { req.rawBody = buf; } }));
+app.use(
+  express.json({
+    limit: '25mb',
+    verify: (req, res, buf) => {
+      req.rawBody = buf;
+    },
+  }),
+);
 app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 // Express 5 leaves req.body undefined when nothing was sent; routes read it as an object
-app.use((req, res, next) => { if (req.body === undefined) req.body = {}; next(); });
+app.use((req, res, next) => {
+  if (req.body === undefined) req.body = {};
+  next();
+});
 
 const { safeEqual } = require('./lib/serverSecurity');
 
 // App secrets used to sign webhooks / signed_requests (Instagram Login and Facebook Login apps can differ)
 function getMetaSigningSecrets() {
-  return [process.env.META_APP_SECRET, process.env.INSTAGRAM_APP_SECRET]
-    .map(s => (s || '').trim())
-    .filter(Boolean);
+  return [process.env.META_APP_SECRET, process.env.INSTAGRAM_APP_SECRET].map(s => (s || '').trim()).filter(Boolean);
 }
 if (!getMetaSigningSecrets().length) {
-  console.warn(isProduction()
-    ? '🚨🚨 META_APP_SECRET / INSTAGRAM_APP_SECRET is not set: ALL webhook POSTs will be REJECTED (503) until it is configured.'
-    : '⚠️ META_APP_SECRET / INSTAGRAM_APP_SECRET is not set: webhook signatures are NOT verified (development only).');
+  console.warn(
+    isProduction()
+      ? '🚨🚨 META_APP_SECRET / INSTAGRAM_APP_SECRET is not set: ALL webhook POSTs will be REJECTED (503) until it is configured.'
+      : '⚠️ META_APP_SECRET / INSTAGRAM_APP_SECRET is not set: webhook signatures are NOT verified (development only).',
+  );
 }
 if (process.env.BYPASS_WEBHOOK_VERIFY === 'true') {
-  console.warn(isProduction()
-    ? '🚨🚨 BYPASS_WEBHOOK_VERIFY=true is IGNORED in production: webhook signatures are still verified.'
-    : '⚠️ BYPASS_WEBHOOK_VERIFY=true: webhook signatures are NOT verified (development only).');
+  console.warn(
+    isProduction()
+      ? '🚨🚨 BYPASS_WEBHOOK_VERIFY=true is IGNORED in production: webhook signatures are still verified.'
+      : '⚠️ BYPASS_WEBHOOK_VERIFY=true: webhook signatures are NOT verified (development only).',
+  );
 }
 
 // X-Hub-Signature-256 check. Production always requires a signing secret; the bypass flag is dev-only.
@@ -264,7 +340,8 @@ function verifyMetaSignature(req, res, next) {
     secrets: getMetaSigningSecrets(),
   });
   if (result.ok) return next();
-  if (result.reason === 'no-secret') console.error('🚫 Webhook POST rejected: no Meta signing secret configured in production.');
+  if (result.reason === 'no-secret')
+    console.error('🚫 Webhook POST rejected: no Meta signing secret configured in production.');
   else console.warn(`🚫 Webhook POST rejected (${result.reason}).`);
   return res.sendStatus(result.status);
 }
@@ -274,7 +351,7 @@ function parseSignedRequest(signedRequest) {
   const [encodedSig, payload] = String(signedRequest || '').split('.', 2);
   if (!encodedSig || !payload) return null;
   const valid = getMetaSigningSecrets().some(secret =>
-    safeEqual(encodedSig, crypto.createHmac('sha256', secret).update(payload).digest('base64url'))
+    safeEqual(encodedSig, crypto.createHmac('sha256', secret).update(payload).digest('base64url')),
   );
   if (!valid) return null;
   try {
@@ -292,13 +369,19 @@ app.get('/', (req, res) => {
 app.use('/stickers', express.static(path.join(__dirname, 'public', 'stickers'), { index: false }));
 // Old knowledge documents were saved here; they are served only through the owner-checked /api/knowledge route
 app.use('/uploads', (req, res, next) => (/^\/doc-/i.test(req.path) ? res.sendStatus(404) : next()));
-app.use('/uploads', express.static(uploadsDir, {
-  index: false,
-  setHeaders: (res) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'");
-  },
-}));
+app.use(
+  '/uploads',
+  express.static(uploadsDir, {
+    index: false,
+    setHeaders: res => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'",
+      );
+    },
+  }),
+);
 
 // Reaction images saved from chats (services/chatMediaVault.js): public, because Instagram fetches the
 // image from this link when the AI sends it. Only vault items saved from chats, found by their
@@ -313,7 +396,13 @@ app.get('/vault-media/:token', async (req, res) => {
     res.setHeader('Content-Type', type);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'public, max-age=86400');
-    importantService.openFile(item.fileId).on('error', () => { if (!res.headersSent) res.sendStatus(404); else res.end(); }).pipe(res);
+    importantService
+      .openFile(item.fileId)
+      .on('error', () => {
+        if (!res.headersSent) res.sendStatus(404);
+        else res.end();
+      })
+      .pipe(res);
   } catch (_) {
     res.sendStatus(404);
   }
@@ -369,6 +458,14 @@ app.use('/api/analytics', requireAuth, require('./routes/analytics'));
 app.use('/api/knowledge', requireAuth, require('./routes/knowledge'));
 app.use('/api/settings', requireAuth, require('./routes/aiProvider'));
 app.use('/api/workspace', requireAuth, require('./routes/workspace'));
+app.use('/api/comments', requireAuth, require('./routes/comments'));
+// Files sent by comment code words: a long random key per file, no sign-in (the DM link must open)
+app.get('/f/:key', (req, res) => {
+  require('./services/codeWordFiles').sendFile(req.params.key, res).catch(err => {
+    console.warn('⚠️ [Code word file]', err.message);
+    if (!res.headersSent) res.status(500).send('Could not load the file');
+  });
+});
 // Browser notification feed (new DMs, leads, bookings, handoffs)
 app.use('/api/alerts', requireAuth, require('./routes/alerts'));
 // Home dashboard summary (replies, handoffs, Instagram token health)
@@ -377,14 +474,14 @@ app.use('/api/home', requireAuth, require('./routes/home'));
 // Contact, chat, graph and media queries only see the signed-in account's records, by ownerId.
 // The superadmin also owns legacy records saved before records had an owner (ownerId null).
 // ownerUsername is never used for access: a re-registered username must not inherit old data.
-const isSuperUser = (req) => req.user?.role === 'superadmin';
-const ownedBy = (req) => ownerFilter(req.user);
+const isSuperUser = req => req.user?.role === 'superadmin';
+const ownedBy = req => ownerFilter(req.user);
 // Wraps a SocialGraph / UserMemory / Message filter so it only matches this account's records
 const inGraph = (req, q) => ({ $and: [ownedBy(req), q] });
 const inMemories = (req, q) => ({ $and: [ownedBy(req), q] });
 const ownedMemoryQuery = (req, senderId) => inMemories(req, { senderId: String(senderId) });
 // Owner options for memory / graph services. Only the superadmin may adopt legacy (ownerId null) contacts.
-const memOptsFor = (ownerUser) => ({ ownerId: ownerUser?._id || null, adoptLegacy: ownerUser?.role === 'superadmin' });
+const memOptsFor = ownerUser => ({ ownerId: ownerUser?._id || null, adoptLegacy: ownerUser?.role === 'superadmin' });
 // Owner options for a contact the signed-in account owns (its record decides the owner)
 async function contactMemOpts(req, senderId) {
   const mem = await UserMemory.findOne(ownedMemoryQuery(req, senderId)).select('ownerId').lean();
@@ -467,7 +564,8 @@ app.get('/api/image-proxy', imageProxyLimiter, async (req, res) => {
 // Webhook Verification Token
 // Required; there is no built-in fallback token
 const VERIFY_TOKEN = (process.env.WEBHOOK_VERIFY_TOKEN || '').trim();
-if (!VERIFY_TOKEN) console.warn('⚠️ WEBHOOK_VERIFY_TOKEN is not set: Meta webhook verification (GET /webhook) will fail.');
+if (!VERIFY_TOKEN)
+  console.warn('⚠️ WEBHOOK_VERIFY_TOKEN is not set: Meta webhook verification (GET /webhook) will fail.');
 
 // Cache for recent message IDs to prevent duplicate processing
 const processedMids = new Set();
@@ -479,6 +577,21 @@ const PROFILE_REFRESH_MS = 6 * 60 * 60 * 1000;
 // workspaces chatting with the same senderId never share state
 const userDebounceQueues = new Map();
 const DEBOUNCE_WAIT_MS = 1000; // Hold on for 1s to group quick back-to-back messages into one reply
+// Backup of each pending reply in Redis, so a restart doesn't lose it (off without REDIS_URL)
+const replyQueue = require('./services/replyQueue').createReplyQueue({ onRecover: recoverQueuedReply });
+const keepReplyQueued = entry => replyQueue.remember(entry).catch(() => {});
+const dropQueuedReply = key => replyQueue.forget(key).catch(() => {});
+/** They edited a message the AI hasn't answered yet: the reply answers the new text. */
+function updatePendingReplyText(mid, text) {
+  for (const entry of userDebounceQueues.values()) {
+    const m = entry.messages.find(x => x.mid === mid);
+    if (!m) continue;
+    m.text = text;
+    keepReplyQueued(entry);
+    return true;
+  }
+  return false;
+}
 
 // Replies already past the debounce (AI call + typing delay). A newer reply, a creator echo or a
 // manual send marks the older one cancelled so it never goes out as a second answer.
@@ -502,12 +615,22 @@ function learnFromTakeover(flight, { ownerUser, senderId, userMemory, incoming, 
   setTimeout(() => {
     Message.updateOne({ mid: t.mid }, { $set: { origin: 'human_after_draft' } }).catch(() => {});
   }, 3000).unref?.();
-  require('./services/correctionLearning').record({
-    ownerId: ownerUser._id, senderId, contactName: userMemory?.name || userMemory?.username || '',
-    incoming, draft, human: t.text,
-  }).then(r => {
-    if (r?.rule) console.log(`📚 [Learning] Takeover on ${senderId}: rule "${r.rule.text}" (${r.rule.status}, ${r.rule.support}/3)`);
-  }).catch(() => {});
+  require('./services/correctionLearning')
+    .record({
+      ownerId: ownerUser._id,
+      senderId,
+      contactName: userMemory?.name || userMemory?.username || '',
+      incoming,
+      draft,
+      human: t.text,
+    })
+    .then(r => {
+      if (r?.rule)
+        console.log(
+          `📚 [Learning] Takeover on ${senderId}: rule "${r.rule.text}" (${r.rule.status}, ${r.rule.support}/3)`,
+        );
+    })
+    .catch(() => {});
 }
 
 /**
@@ -608,11 +731,15 @@ function parseIncomingEventMessage(msg) {
   } else if (isPost) {
     text = text
       ? `${text} [Shared an Instagram Post: "${mediaTitle || 'Post'}"]`
-      : (mediaTitle ? `[Shared an Instagram Post: "${mediaTitle}"]` : `[Shared an Instagram Post]`);
+      : mediaTitle
+        ? `[Shared an Instagram Post: "${mediaTitle}"]`
+        : `[Shared an Instagram Post]`;
   } else if (isReelOrShare) {
     text = text
       ? `${text} [Shared an Instagram Reel: "${mediaTitle || 'Reel'}"]`
-      : (mediaTitle ? `[Shared an Instagram Reel: "${mediaTitle}"]` : `[Shared an Instagram Reel]`);
+      : mediaTitle
+        ? `[Shared an Instagram Reel: "${mediaTitle}"]`
+        : `[Shared an Instagram Reel]`;
   } else if (isMedia) {
     text = text ? `${text} [Sent a ${mediaTitle}]` : `[Sent a ${mediaTitle}]`;
   }
@@ -629,23 +756,40 @@ function parseIncomingEventMessage(msg) {
     return null;
   }
 
-  return { text, isReelOrShare, reelTitle: mediaTitle, isStoryReply, isNoteReply, audioUrl, attachments: attachmentList };
+  return {
+    text,
+    isReelOrShare,
+    reelTitle: mediaTitle,
+    isStoryReply,
+    isNoteReply,
+    audioUrl,
+    attachments: attachmentList,
+  };
 }
 
 // Finds the one workspace that owns an Instagram account id. Fields are checked in order of trust
 // (the OAuth-verified instagram.accountId first); an id linked to more than one workspace is ambiguous
 // and matches nobody, so an event is never handled with the wrong tenant's persona or token.
-const OWNER_ACCOUNT_FIELDS = ['instagram.accountId', 'instagramAccountId', 'instagramId', 'businessProfile.instagramId'];
+const OWNER_ACCOUNT_FIELDS = [
+  'instagram.accountId',
+  'instagramAccountId',
+  'instagramId',
+  'businessProfile.instagramId',
+];
 async function findOwnerByInstagramAccountId(accountId) {
   const id = String(accountId || '').trim();
   if (!id) return { user: null, ambiguous: false };
   for (const field of OWNER_ACCOUNT_FIELDS) {
-    const matches = await User.find({ [field]: id }).sort({ _id: 1 }).limit(5);
+    const matches = await User.find({ [field]: id })
+      .sort({ _id: 1 })
+      .limit(5);
     if (matches.length === 1) return { user: matches[0], ambiguous: false };
     if (matches.length > 1) {
       const connected = matches.filter(u => u.instagram?.connected && u.instagram?.accountId === id);
       if (connected.length === 1) return { user: connected[0], ambiguous: false };
-      console.warn(`⚠️ Instagram account ${id} is linked to ${matches.length} workspaces (${field}); ignoring the event.`);
+      console.warn(
+        `⚠️ Instagram account ${id} is linked to ${matches.length} workspaces (${field}); ignoring the event.`,
+      );
       return { user: null, ambiguous: true };
     }
   }
@@ -653,7 +797,7 @@ async function findOwnerByInstagramAccountId(accountId) {
 }
 
 // SocialGraph filter for the contacts of a webhook owner (legacy admin contacts have no owner)
-const graphOwnerFilter = (ownerUser) => ({ ownerId: ownerUser ? ownerUser._id : null });
+const graphOwnerFilter = ownerUser => ({ ownerId: ownerUser ? ownerUser._id : null });
 
 // Helper to record messages sent manually by the creator from the Instagram phone app
 function handleCreatorEcho(event, accountId) {
@@ -674,7 +818,15 @@ function handleCreatorEcho(event, accountId) {
       ownerLookup.catch(() => {}); // awaited below; never an unhandled rejection if we return early
       // Echo of a reply this app just sent: already saved, and it must not cancel the next AI reply.
       // (Waits for an in-flight send to finish, so the creator typing at the same moment still counts.)
-      if (await instagramService.isAppEcho(contactId, event.message?.mid, event.message?.text, !!event.message?.attachments?.length)) return;
+      if (
+        await instagramService.isAppEcho(
+          contactId,
+          event.message?.mid,
+          event.message?.text,
+          !!event.message?.attachments?.length,
+        )
+      )
+        return;
       console.log(`📱 [Creator Echo]: Creator manually replied to ${contactId} (${text.length} chars)`);
 
       const { user: ownerUser, ambiguous } = await ownerLookup;
@@ -683,6 +835,7 @@ function handleCreatorEcho(event, accountId) {
 
       // Cancel any active AI debounce queue so the bot doesn't reply over the creator
       cancelInFlightReply(key, { text, mid, at: Date.now() });
+      dropQueuedReply(key);
       if (userDebounceQueues.has(key)) {
         clearTimeout(userDebounceQueues.get(key).timer);
         userDebounceQueues.delete(key);
@@ -700,15 +853,21 @@ function handleCreatorEcho(event, accountId) {
         mid,
         sentByAI: false,
         timestamp: new Date(),
-      }).then(() => true, (e) => e?.code !== 11000);
+      }).then(
+        () => true,
+        e => e?.code !== 11000,
+      );
       if (!isNewEcho) return;
 
       // Update contact's memory: fresh interaction reactivates the conversation & resets reminder cycle
-      await UserMemory.updateOne({ ownerId: ownerUser?._id || null, senderId: contactId }, {
-        lastInteraction: new Date(),
-        lastReminderSentAt: null,
-        $inc: { messageCount: 1 }
-      }).catch(() => {});
+      await UserMemory.updateOne(
+        { ownerId: ownerUser?._id || null, senderId: contactId },
+        {
+          lastInteraction: new Date(),
+          lastReminderSentAt: null,
+          $inc: { messageCount: 1 },
+        },
+      ).catch(() => {});
 
       await SocialGraph.updateOne({ senderId: contactId, ...graphOwnerFilter(ownerUser) }, { $inc: { chatsCount: 1 } });
     } catch (_) {}
@@ -720,15 +879,49 @@ app.post('/webhook', verifyMetaSignature, async (req, res) => {
   const body = req.body || {};
   // Only ids and counts are logged, never message text
   const entries = Array.isArray(body.entry) ? body.entry : [];
-  console.log(`📥 [Webhook Event Received]: object=${body.object || '?'} entries=${entries.length} ids=${entries.map(e => e && e.id).filter(Boolean).join(',')}`);
+  console.log(
+    `📥 [Webhook Event Received]: object=${body.object || '?'} entries=${entries.length} ids=${entries
+      .map(e => e && e.id)
+      .filter(Boolean)
+      .join(',')}`,
+  );
 
   // Immediately respond 200 OK so Meta doesn't retry
   res.status(200).send('EVENT_RECEIVED');
 
+  // Another app controls these chats (handover protocol): never answered, only counted
+  const standbyCount = entries.reduce((n, e) => n + (Array.isArray(e?.standby) ? e.standby.length : 0), 0);
+  if (standbyCount) console.log(`⏸️ [Standby] ${standbyCount} event(s) for chats another app controls: not answered.`);
+
+  // Comments on the account's own posts and reels (business accounts with "Comment replies" on)
+  for (const comment of extractCommentEvents(body)) {
+    loadReplyContext(comment.accountId)
+      .then(ctx => commentReplyService.handleComment(comment, ctx))
+      .then(outcome => console.log(`💬 [Comment] @${comment.fromUsername} on ${comment.mediaType || 'post'} ${comment.mediaId}: ${outcome}`))
+      .catch(err => console.error('❌ [Comment] Could not handle a comment:', err.message));
+  }
+
   for (const entry of body.entry || []) {
     // Format 1: Classic entry.messaging format
     if (Array.isArray(entry.messaging)) {
-      for (const event of entry.messaging) {
+      for (const rawEvent of entry.messaging) {
+        const checked = checkWebhookEvent(rawEvent);
+        if (!checked.ok) {
+          console.warn(`⚠️ [Webhook] Skipped a malformed event for ${entry.id}: ${checked.reason}`);
+          continue;
+        }
+        const event = checked.event;
+        // Reactions, edits, seen receipts and ig.me referrals are recorded, never answered
+        const notice = classifyMessagingEvent(event);
+        if (notice.kind !== 'message') {
+          if (notice.kind === 'other') continue;
+          if (notice.kind === 'edit') updatePendingReplyText(notice.mid, notice.text);
+          messagingEventsService
+            .record(notice)
+            .then(what => console.log(`🔔 [${notice.kind}] ${notice.contactId}: ${what}`))
+            .catch(err => console.warn(`⚠️ [${notice.kind}] Could not record:`, err.message));
+          continue;
+        }
         if (event.message?.is_echo) {
           handleCreatorEcho(event, entry.id);
           continue;
@@ -752,7 +945,12 @@ app.post('/webhook', verifyMetaSignature, async (req, res) => {
     if (Array.isArray(entry.changes)) {
       for (const change of entry.changes) {
         if (change.field === 'messages' && change.value) {
-          const val = change.value;
+          const checked = checkWebhookEvent(change.value);
+          if (!checked.ok) {
+            console.warn(`⚠️ [Webhook] Skipped a malformed change event for ${entry.id}: ${checked.reason}`);
+            continue;
+          }
+          const val = checked.event;
           if (val.message?.is_echo) {
             handleCreatorEcho({ sender: val.sender, recipient: val.recipient, message: val.message }, entry.id);
             continue;
@@ -763,14 +961,17 @@ app.post('/webhook', verifyMetaSignature, async (req, res) => {
             val.message.text = parsed.text;
             val.message.audioUrl = parsed.audioUrl;
             val.message.attachmentList = parsed.attachments;
-            handleIncomingInstagramMessage({
-              sender: val.sender,
-              recipient: val.recipient,
-              timestamp: val.timestamp,
-              message: val.message,
-              isReelOrShare: parsed.isReelOrShare,
-              reelTitle: parsed.reelTitle,
-            }, entry.id).catch(err => {
+            handleIncomingInstagramMessage(
+              {
+                sender: val.sender,
+                recipient: val.recipient,
+                timestamp: val.timestamp,
+                message: val.message,
+                isReelOrShare: parsed.isReelOrShare,
+                reelTitle: parsed.reelTitle,
+              },
+              entry.id,
+            ).catch(err => {
               console.error('Error handling incoming Instagram change event:', err);
             });
           }
@@ -780,45 +981,44 @@ app.post('/webhook', verifyMetaSignature, async (req, res) => {
   }
 });
 
+const UNHEARD_ASK_WINDOW_MS = 3 * 60 * 60 * 1000;
+const UNHEARD_MARKER_RE = new RegExp(transcribeService.UNHEARD_MARKER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+
+/** True when another voice note from this contact went unheard lately, so they were already asked to type. */
+async function askedAboutVoiceNoteRecently(senderId) {
+  try {
+    return Boolean(
+      await Message.exists({
+        senderId,
+        role: 'user',
+        text: UNHEARD_MARKER_RE,
+        timestamp: { $gte: new Date(Date.now() - UNHEARD_ASK_WINDOW_MS) },
+      }),
+    );
+  } catch (err) {
+    console.warn('⚠️ [Voice note] Could not check earlier voice notes:', err.message);
+    return false;
+  }
+}
 
 /**
- * Core processing logic for an incoming Instagram DM
+ * Who owns the receiving Instagram account, their persona and the token to reply with, or null when
+ * the event must be dropped (unknown or ambiguous account, suspended tenant, no persona).
+ * Used for live DMs and for replies recovered from the queue after a restart.
  */
-async function handleIncomingInstagramMessage(event, accountId = null) {
-  const senderId = event.sender.id;
-  const recipientId = event.recipient.id;
-  // Voice notes: answer what they said (transcribed), not "[Sent a Voice message]"
-  if (event.message.audioUrl) {
-    const transcript = await transcribeService.transcribeUrl(event.message.audioUrl);
-    event.message.text = transcribeService.withTranscript(event.message.text, transcript);
-  }
-  // Photos and videos: the AI looks at them (video: a few frames) and answers what it sees
-  // Stickers too (some arrive as their own type), so the AI knows what the sticker shows
-  for (const att of (event.message.attachmentList || []).filter(a => ['image', 'video', 'sticker', 'animated_image'].includes(a.type)).slice(0, 3)) {
-    const kind = att.type === 'video' ? 'video' : (att.type === 'image' && !att.isSticker ? 'photo' : 'sticker');
-    const description = await mediaService.describeUrl(att.url, kind);
-    att.description = description || '';
-    event.message.text = mediaService.withDescription(event.message.text, kind, description);
-  }
-  const messageText = event.message.text;
-  const mid = event.message.mid;
-  const isReelOrShare = event.isReelOrShare;
-
-  const targetAccountId = accountId || recipientId;
-
-  // 1. Locate the creator (tenant) that owns the receiving Instagram account
+async function loadReplyContext(targetAccountId) {
   const { user: ownerUser, ambiguous } = await findOwnerByInstagramAccountId(targetAccountId);
-  if (ambiguous) return;
+  if (ambiguous) return null;
   const isLegacyAdminAccount = targetAccountId === (process.env.INSTAGRAM_ACCOUNT_ID || '17841446877896232');
 
   // Safe drop: never answer an unrecognized account with the admin's persona or token
   if (!ownerUser && !isLegacyAdminAccount) {
     console.warn(`⚠️ Unrecognized recipient account ${targetAccountId}. Dropping event safely.`);
-    return;
+    return null;
   }
   if (ownerUser && ownerUser.isBanned) {
     console.warn(`⚠️ Account ${targetAccountId} belongs to a suspended tenant. Dropping event.`);
-    return;
+    return null;
   }
 
   // 2. Fetch the creator's specific PersonaConfig (global config is only for the legacy admin bot)
@@ -832,15 +1032,53 @@ async function handleIncomingInstagramMessage(event, accountId = null) {
   }
   if (!config) {
     console.warn(`⚠️ No persona configured for account ${targetAccountId}. Dropping event safely.`);
-    return;
+    return null;
   }
 
   // 3. Resolve active token for this creator: the encrypted OAuth token first, then legacy plaintext copies
   //    (env admin token only for the legacy admin account when it is not claimed by a tenant: a tenant
   //    that typed in the legacy id must never send with, or read the DMs of, the admin's account)
-  const creatorAccessToken = getUserInstagramToken(ownerUser) ||
-                             (config && config.instagramPageAccessToken) ||
-                             (isLegacyAdminAccount && (!ownerUser || ownerUser.role === 'superadmin') ? process.env.INSTAGRAM_PAGE_ACCESS_TOKEN : '');
+  const creatorAccessToken =
+    getUserInstagramToken(ownerUser) ||
+    (config && config.instagramPageAccessToken) ||
+    (isLegacyAdminAccount && (!ownerUser || ownerUser.role === 'superadmin')
+      ? process.env.INSTAGRAM_PAGE_ACCESS_TOKEN
+      : '');
+  return { ownerUser, config, creatorAccessToken, isLegacyAdminAccount };
+}
+
+/**
+ * Core processing logic for an incoming Instagram DM
+ */
+async function handleIncomingInstagramMessage(event, accountId = null) {
+  const senderId = event.sender.id;
+  const recipientId = event.recipient.id;
+  // Voice notes: answer what they said (transcribed), not "[Sent a Voice message]"
+  if (event.message.audioUrl) {
+    const transcript = await transcribeService.transcribeUrl(event.message.audioUrl);
+    const alreadyAsked = transcript ? false : await askedAboutVoiceNoteRecently(event.sender.id);
+    event.message.text = transcribeService.withTranscript(event.message.text, transcript, { alreadyAsked });
+  }
+  // Photos and videos: the AI looks at them (video: a few frames) and answers what it sees
+  // Stickers too (some arrive as their own type), so the AI knows what the sticker shows
+  for (const att of (event.message.attachmentList || [])
+    .filter(a => ['image', 'video', 'sticker', 'animated_image'].includes(a.type))
+    .slice(0, 3)) {
+    const kind = att.type === 'video' ? 'video' : att.type === 'image' && !att.isSticker ? 'photo' : 'sticker';
+    const description = await mediaService.describeUrl(att.url, kind);
+    att.description = description || '';
+    event.message.text = mediaService.withDescription(event.message.text, kind, description);
+  }
+  const messageText = event.message.text;
+  const mid = event.message.mid;
+  const isReelOrShare = event.isReelOrShare;
+
+  const targetAccountId = accountId || recipientId;
+
+  // 1. The creator (tenant) that owns the receiving account, their persona and token
+  const replyContext = await loadReplyContext(targetAccountId);
+  if (!replyContext) return;
+  const { ownerUser, config, creatorAccessToken } = replyContext;
 
   // Prevent bot from replying to itself
   if (senderId === targetAccountId) {
@@ -848,7 +1086,9 @@ async function handleIncomingInstagramMessage(event, accountId = null) {
   }
 
   if (!creatorAccessToken) {
-    console.warn(`⚠️ [Webhook] No access token found for account ${targetAccountId}. Event received but cannot send reply.`);
+    console.warn(
+      `⚠️ [Webhook] No access token found for account ${targetAccountId}. Event received but cannot send reply.`,
+    );
     return;
   }
 
@@ -865,7 +1105,9 @@ async function handleIncomingInstagramMessage(event, accountId = null) {
     }
   }
 
-  console.log(`\n💬 [Incoming DM] Account: ${targetAccountId} | From: ${senderId} | ${String(messageText || '').length} chars`);
+  console.log(
+    `\n💬 [Incoming DM] Account: ${targetAccountId} | From: ${senderId} | ${String(messageText || '').length} chars`,
+  );
 
   // Safe timestamp parser
   let msgTime = new Date();
@@ -889,7 +1131,9 @@ async function handleIncomingInstagramMessage(event, accountId = null) {
     recentProfileLookups.set(profileKey, lookup);
     while (recentProfileLookups.size > 5000) recentProfileLookups.delete(recentProfileLookups.keys().next().value);
     const entry = lookup;
-    promise.then(p => { entry.expiresAt = Date.now() + (p ? PROFILE_REFRESH_MS : 30 * 60 * 1000); });
+    promise.then(p => {
+      entry.expiresAt = Date.now() + (p ? PROFILE_REFRESH_MS : 30 * 60 * 1000);
+    });
   }
   const userProfile = await lookup.promise;
   const userMemory = await memoryService.getOrCreateUserMemory(senderId, userProfile, memOptsFor(ownerUser));
@@ -899,13 +1143,21 @@ async function handleIncomingInstagramMessage(event, accountId = null) {
   memoryIndexService.markDirty(userMemory.ownerId || null, senderId);
 
   // Keep links / files / photos they sent, and email the owner when the message needs them
-  importantService.capture({
-    ownerId: userMemory.ownerId || null, senderId, name: userMemory.name || userMemory.username || '',
-    text: messageText, attachments: event.message.attachmentList || [], mid,
-  }).catch(() => {});
+  importantService
+    .capture({
+      ownerId: userMemory.ownerId || null,
+      senderId,
+      name: userMemory.name || userMemory.username || '',
+      text: messageText,
+      attachments: event.message.attachmentList || [],
+      mid,
+    })
+    .catch(() => {});
 
   // If the AI asked them something it wasn't sure about, their answer closes that question
-  require('./services/chatDoubts').checkAnswer(userMemory.ownerId || null, senderId, userMemory.name || userMemory.username || '', messageText).catch(() => {});
+  require('./services/chatDoubts')
+    .checkAnswer(userMemory.ownerId || null, senderId, userMemory.name || userMemory.username || '', messageText)
+    .catch(() => {});
 
   // 3. Save incoming user message in DB
   await Message.create({
@@ -933,16 +1185,23 @@ async function handleIncomingInstagramMessage(event, accountId = null) {
   });
   // One atomic update: UserMemory has no version key, so save() would $set the counter and buffer
   // read before this DM and two quick DMs would overwrite each other's count / buffer entry
-  await UserMemory.updateOne({ _id: userMemory._id }, {
-    $set: { lastInteraction: msgTime, lastReminderSentAt: null, ...(userMemory.isModified('ownerId') ? { ownerId: userMemory.ownerId } : {}) },
-    $inc: { messageCount: 1, ...(isReelOrShare ? { reelsCount: 1 } : {}) },
-    $push: {
-      recentChatBuffer: {
-        $each: [{ role: 'user', text: messageText, timestamp: msgTime }],
-        $slice: -10
-      }
-    }
-  }).catch(e => console.warn('UserMemory update notice:', e.message));
+  await UserMemory.updateOne(
+    { _id: userMemory._id },
+    {
+      $set: {
+        lastInteraction: msgTime,
+        lastReminderSentAt: null,
+        ...(userMemory.isModified('ownerId') ? { ownerId: userMemory.ownerId } : {}),
+      },
+      $inc: { messageCount: 1, ...(isReelOrShare ? { reelsCount: 1 } : {}) },
+      $push: {
+        recentChatBuffer: {
+          $each: [{ role: 'user', text: messageText, timestamp: msgTime }],
+          $slice: -10,
+        },
+      },
+    },
+  ).catch(e => console.warn('UserMemory update notice:', e.message));
   await redisService.pushMessage(senderId, { role: 'user', text: messageText, timestamp: msgTime });
 
   // Atomically persist cumulative counts to SocialGraph node or auto-create for creator
@@ -950,7 +1209,7 @@ async function handleIncomingInstagramMessage(event, accountId = null) {
     try {
       const incPayload = {
         chatsCount: 1,
-        ...(isReelOrShare ? { reelsCount: 1 } : {})
+        ...(isReelOrShare ? { reelsCount: 1 } : {}),
       };
       const creatorFilter = graphOwnerFilter(ownerUser);
 
@@ -962,29 +1221,29 @@ async function handleIncomingInstagramMessage(event, accountId = null) {
           const res2 = await SocialGraph.updateOne(
             {
               ...creatorFilter,
-              $or: [
-                { instagramHandle: `@${cleanU}` },
-                { instagramHandle: cleanU },
-                { aliases: cleanU.toLowerCase() }
-              ]
+              $or: [{ instagramHandle: `@${cleanU}` }, { instagramHandle: cleanU }, { aliases: cleanU.toLowerCase() }],
             },
-            { $inc: incPayload }
+            { $inc: incPayload },
           );
           matched = res2.matchedCount > 0;
         }
         if (!matched && ownerUser) {
           // Upsert by creator + sender: two first DMs arriving together make ONE card and both are counted
-          await SocialGraph.updateOne({ ownerId: ownerUser._id, senderId }, {
-            $setOnInsert: {
-              ownerUsername: ownerUser.username,
-              name: userMemory.name || userMemory.username || `User_${senderId.slice(-4)}`,
-              instagramHandle: cleanU ? `@${cleanU}` : '',
-              profilePic: userMemory.profilePic || '',
-              category: 'online_friend',
-              ...(isReelOrShare ? {} : { reelsCount: 0 })
+          await SocialGraph.updateOne(
+            { ownerId: ownerUser._id, senderId },
+            {
+              $setOnInsert: {
+                ownerUsername: ownerUser.username,
+                name: userMemory.name || userMemory.username || `User_${senderId.slice(-4)}`,
+                instagramHandle: cleanU ? `@${cleanU}` : '',
+                profilePic: userMemory.profilePic || '',
+                category: 'online_friend',
+                ...(isReelOrShare ? {} : { reelsCount: 0 }),
+              },
+              $inc: incPayload,
             },
-            $inc: incPayload
-          }, { upsert: true });
+            { upsert: true },
+          );
         }
       }
     } catch (_) {}
@@ -998,9 +1257,17 @@ async function handleIncomingInstagramMessage(event, accountId = null) {
   memoryService.scheduleMemoryUpdate(senderId, memOptsFor(ownerUser));
 
   // 4. Global pause, chat mode lists and their own switch: the same rule every page shows
-  const replyContact = { senderId, handle: userMemory.username, name: userMemory.name, aiEnabled: userMemory.aiEnabled, replyToMessages: userMemory.replyToMessages };
+  const replyContact = {
+    senderId,
+    handle: userMemory.username,
+    name: userMemory.name,
+    aiEnabled: userMemory.aiEnabled,
+    replyToMessages: userMemory.replyToMessages,
+  };
   if (!aiRepliesTo(replyContact, config, { includeGlobal: true })) {
-    console.log(`⏸️ No auto-reply to ${userMemory.username || senderId}: ${whyQuiet(replyContact, config)}. Message learned.`);
+    console.log(
+      `⏸️ No auto-reply to ${userMemory.username || senderId}: ${whyQuiet(replyContact, config)}. Message learned.`,
+    );
     return;
   }
 
@@ -1010,17 +1277,33 @@ async function handleIncomingInstagramMessage(event, accountId = null) {
     const isBusinessTenant = celRuleEngine.isBusinessAccount(ownerUser?.accountType || config?.accountType);
     const workspaceFeatures = await workspaceFeatureService.getFeaturesSafe(ownerUser);
     if (!isBusinessTenant && workspaceFeatures.enabledFeatures.reelEmojiReactions && mid && mid !== 'random_mid') {
-      SocialGraph.findOne({ senderId, ...graphOwnerFilter(ownerUser) }, { roastiness: 1 }).lean()
+      // Only some reels get a reaction, matched to the caption; a refused emoji sends nothing, never a stand-in ❤️
+      SocialGraph.findOne({ senderId, ...graphOwnerFilter(ownerUser) }, { roastiness: 1 })
+        .lean()
         .catch(() => null)
-        .then(node => instagramService.sendMessageReaction(senderId, mid, reelReactionEmoji(node?.roastiness), creatorAccessToken))
-        .catch(() => {});
+        .then(node => {
+          const emoji = planReelReaction({ caption: event.reelTitle, roastiness: node?.roastiness });
+          if (!emoji) return console.log(`⏭️ Reel from @${userMemory.username}: left without a reaction.`);
+          return instagramService.sendMessageReaction(senderId, mid, emoji, creatorAccessToken, {
+            fallbackToLove: false,
+          });
+        })
+        .catch(err => console.warn('⚠️ [Reel reaction] Could not react:', err.message));
     }
   }
 
-  if (!shouldSendAiTextReply({ aiEnabled: userMemory.aiEnabled, replyToMessages: userMemory.replyToMessages, isReelOrShare })) {
-    console.log(isReelOrShare
-      ? `⏭️ Reel/Post from @${userMemory.username}: no AI text reply.`
-      : `⏸️ Message reply disabled for @${userMemory.username}. Skipping.`);
+  if (
+    !shouldSendAiTextReply({
+      aiEnabled: userMemory.aiEnabled,
+      replyToMessages: userMemory.replyToMessages,
+      isReelOrShare,
+    })
+  ) {
+    console.log(
+      isReelOrShare
+        ? `⏭️ Reel/Post from @${userMemory.username}: no AI text reply.`
+        : `⏸️ Message reply disabled for @${userMemory.username}. Skipping.`,
+    );
     return;
   }
 
@@ -1045,10 +1328,14 @@ async function handleIncomingInstagramMessage(event, accountId = null) {
     const waitMs = humanPacing.joinWaitMs(existing.holdUntil, Date.now(), existing.messages.length);
     // They kept texting while we waited: that's them waiting for an answer, so it goes out soon
     if (waitMs < existing.holdUntil - Date.now()) existing.holdUntil = Date.now() + waitMs;
-    console.log(`⏳ [Anti-Spam / Debounce]: User ${senderId} sent another message (${existing.messages.length} queued). Holding on for ${Math.round(waitMs / 1000)}s...`);
+    console.log(
+      `⏳ [Anti-Spam / Debounce]: User ${senderId} sent another message (${existing.messages.length} queued). Holding on for ${Math.round(waitMs / 1000)}s...`,
+    );
 
+    keepReplyQueued(existing);
     existing.timer = setTimeout(() => {
       userDebounceQueues.delete(queueKey);
+      dropQueuedReply(queueKey);
       dispatchDebouncedReply(existing).catch(err => {
         console.error('❌ Error dispatching debounced reply:', err);
       });
@@ -1056,10 +1343,14 @@ async function handleIncomingInstagramMessage(event, accountId = null) {
     return;
   }
 
-  const holdMs = learnedHold != null
-    ? Math.max(DEBOUNCE_WAIT_MS, learnedHold)
-    : humanPacing.clusterHoldMs({ chance: humanPacing.laterChance(), isBusiness: isBusinessChat });
-  if (holdMs > DEBOUNCE_WAIT_MS) console.log(`⏱️ [Your Pace]: Replying to ${senderId} in ~${Math.round(holdMs / 1000)}s${learnedHold != null ? ' (learned from how fast you reply)' : ''}, together with anything else they send.`);
+  const holdMs =
+    learnedHold != null
+      ? Math.max(DEBOUNCE_WAIT_MS, learnedHold)
+      : humanPacing.clusterHoldMs({ chance: humanPacing.laterChance(), isBusiness: isBusinessChat });
+  if (holdMs > DEBOUNCE_WAIT_MS)
+    console.log(
+      `⏱️ [Your Pace]: Replying to ${senderId} in ~${Math.round(holdMs / 1000)}s${learnedHold != null ? ' (learned from how fast you reply)' : ''}, together with anything else they send.`,
+    );
 
   // First message in a potential cluster: start debounce window
   const queueEntry = {
@@ -1078,12 +1369,52 @@ async function handleIncomingInstagramMessage(event, accountId = null) {
   };
 
   userDebounceQueues.set(queueKey, queueEntry);
+  keepReplyQueued(queueEntry);
   queueEntry.timer = setTimeout(() => {
     userDebounceQueues.delete(queueKey);
+    dropQueuedReply(queueKey);
     dispatchDebouncedReply(queueEntry).catch(err => {
       console.error('❌ Error dispatching debounced reply:', err);
     });
   }, holdMs);
+}
+
+/**
+ * A reply saved in Redis that never went out (the server restarted while it waited). Sends it
+ * unless it is no longer wanted: the account or persona is gone, the AI was switched off for this
+ * contact, they were answered meanwhile (by you or the AI), or a live reply is already on its way.
+ */
+async function recoverQueuedReply(data) {
+  if (userDebounceQueues.has(data.key) || inFlightReplies.has(data.key)) return 'skipped: a live reply is on its way';
+  const ctx = await loadReplyContext(data.targetAccountId);
+  if (!ctx) return 'skipped: account no longer set up';
+  const { ownerUser, config, creatorAccessToken } = ctx;
+  const answered = await Message.exists({
+    ownerId: ownerUser?._id || null,
+    recipientId: data.senderId,
+    role: 'assistant',
+    timestamp: { $gte: new Date(data.firstAt) },
+  });
+  if (answered) return 'skipped: already answered';
+  const userMemory = await memoryService.getOrCreateUserMemory(data.senderId, null, { ...memOptsFor(ownerUser), onlyExisting: true });
+  if (!userMemory) return 'skipped: contact not found';
+  const replyContact = { senderId: data.senderId, handle: userMemory.username, name: userMemory.name, aiEnabled: userMemory.aiEnabled, replyToMessages: userMemory.replyToMessages };
+  if (!aiRepliesTo(replyContact, config, { includeGlobal: true })) return 'skipped: AI is off for this chat';
+  await dispatchDebouncedReply({
+    key: data.key,
+    senderId: data.senderId,
+    recipientId: data.recipientId,
+    targetAccountId: data.targetAccountId,
+    creatorAccessToken,
+    ownerUser,
+    userMemory,
+    config,
+    messages: data.messages,
+    lastMid: data.lastMid,
+    holdUntil: Date.now(),
+    timer: null,
+  });
+  return 'sent';
 }
 
 /**
@@ -1102,7 +1433,18 @@ async function dispatchDebouncedReply(queueEntry) {
 }
 
 async function writeAndSendReply(queueEntry, flight) {
-  const { key: mediaKey, senderId, recipientId, targetAccountId, creatorAccessToken, ownerUser, userMemory, config, messages, lastMid } = queueEntry;
+  const {
+    key: mediaKey,
+    senderId,
+    recipientId,
+    targetAccountId,
+    creatorAccessToken,
+    ownerUser,
+    userMemory,
+    config,
+    messages,
+    lastMid,
+  } = queueEntry;
 
   // Combine multiple messages if user sent a cluster
   const combinedText = messages.map(m => m.text).join('\n');
@@ -1129,7 +1471,7 @@ async function writeAndSendReply(queueEntry, flight) {
     history = userMemory.recentChatBuffer.map(m => ({
       role: m.role,
       text: m.text,
-      timestamp: m.timestamp
+      timestamp: m.timestamp,
     }));
   }
 
@@ -1155,29 +1497,31 @@ async function writeAndSendReply(queueEntry, flight) {
   // Runs once per batch, even when the reply was superseded or switched off, so escalations
   // and lead/booking capture are never lost
   let aiFailed = false;
-  const afterTurn = async (deliveredText) => {
+  const afterTurn = async deliveredText => {
     if (ownerUser && (enabledFeatures.leadExtraction || enabledFeatures.bookingScheduler)) {
-      analyticsService.processConversationTurn({
-        ownerId: ownerUser._id,
-        senderId,
-        timeZone: config?.businessPolicy?.timezone || null,
-        handle: userMemory.username || '',
-        incomingText: combinedText,
-        replyText: deliveredText || '',
-        captureLeads: enabledFeatures.leadExtraction,
-        captureBookings: enabledFeatures.bookingScheduler,
-      }).catch(() => {});
+      analyticsService
+        .processConversationTurn({
+          ownerId: ownerUser._id,
+          senderId,
+          timeZone: config?.businessPolicy?.timezone || null,
+          handle: userMemory.username || '',
+          incomingText: combinedText,
+          replyText: deliveredText || '',
+          captureLeads: enabledFeatures.leadExtraction,
+          captureBookings: enabledFeatures.bookingScheduler,
+        })
+        .catch(() => {});
     }
     // Business escalation: pause the bot for this customer and queue them for a human. Also when
     // the AI failed and the customer was told "our team will get back to you"
     const escalateForFailure = isBusinessTenant && aiFailed;
     if ((businessDecision?.shouldEscalate || escalateForFailure) && enabledFeatures.humanHandoffInbox) {
       const reason = businessDecision?.shouldEscalate
-        ? (businessDecision.context.message.matchedEscalation || businessDecision.chatType)
+        ? businessDecision.context.message.matchedEscalation || businessDecision.chatType
         : 'ai_unavailable';
       await UserMemory.updateOne(
         { _id: userMemory._id },
-        { $set: { aiEnabled: false, handoffRequestedAt: new Date(), handoffReason: reason } }
+        { $set: { aiEnabled: false, handoffRequestedAt: new Date(), handoffReason: reason } },
       ).catch(err => console.warn('⚠️ [Handoff] Could not flag customer:', err.message));
       await redisService.invalidateUserMemory(senderId).catch(() => {});
       console.log(`🙋 [Handoff]: Customer ${senderId} escalated (${reason}); bot paused for this chat.`);
@@ -1226,11 +1570,13 @@ async function writeAndSendReply(queueEntry, flight) {
     }
 
     // Strip robotic clichés / bullets and apply casual texting punctuation (§15.6)
-    if (replyText && enabledFeatures.antiAiHumanMimicry) replyText = humanizeReply(replyText, { isBusiness: isBusinessTenant }) || fallbackReply;
+    if (replyText && enabledFeatures.antiAiHumanMimicry)
+      replyText = humanizeReply(replyText, { isBusiness: isBusinessTenant }) || fallbackReply;
 
     const lowerIn = (combinedText || '').toLowerCase();
     const lowerReply = (replyText || '').toLowerCase();
-    const isExplicitMediaRequest = /send (?:gif|meme|pic|image)|gif send|send a (?:gif|meme)|meme anupu|gif anupu/i.test(lowerIn);
+    const isExplicitMediaRequest =
+      /send (?:gif|meme|pic|image)|gif send|send a (?:gif|meme)|meme anupu|gif anupu/i.test(lowerIn);
 
     // 1. SAFETY FILTER: Block any invalid 'sad' tag if discussing Furina, Genshin, anime, laughing, or no genuine sorrow
     if (stickerType === 'sad') {
@@ -1246,23 +1592,43 @@ async function writeAndSendReply(queueEntry, flight) {
     // 2. GOVERNOR RATE & PACING CHECK:
     // If AI appended an attachment, check if governor permits it (chat pacing: 2-3 text replies, and hourly limit < 60/hr)
     if (stickerType && !canSendMedia(mediaKey, isExplicitMediaRequest)) {
-      console.log(`🛡️ [Media Governor]: Suppressed AI attachment [${stickerType}] to enforce 2-3 text pacing or hourly limit.`);
+      console.log(
+        `🛡️ [Media Governor]: Suppressed AI attachment [${stickerType}] to enforce 2-3 text pacing or hourly limit.`,
+      );
       stickerType = null;
     }
 
     // 3. SPORADIC MEDIA DISPATCH (Only when Governor permits):
     // Cadence: Reply 2 or 3 text messages in a row, then ~1 in 6 random chance ("bullet in trigger out of 6") or high-confidence reaction
-    if (!reactOnly && !isBusinessTenant && enabledFeatures.mediaStickerVault && !stickerType && canSendMedia(mediaKey, isExplicitMediaRequest)) {
+    if (
+      !reactOnly &&
+      !isBusinessTenant &&
+      enabledFeatures.mediaStickerVault &&
+      !stickerType &&
+      canSendMedia(mediaKey, isExplicitMediaRequest)
+    ) {
       let detectedCat = null;
       if (isExplicitMediaRequest) {
         detectedCat = 'joy';
-      } else if (lowerIn.includes('sus') || lowerIn.includes('are you a bot') || lowerIn.includes('ur a bot') || lowerIn.includes('fake ai') || lowerIn.includes('you are ai') || lowerIn.includes('doubt')) {
+      } else if (
+        lowerIn.includes('sus') ||
+        lowerIn.includes('are you a bot') ||
+        lowerIn.includes('ur a bot') ||
+        lowerIn.includes('fake ai') ||
+        lowerIn.includes('you are ai') ||
+        lowerIn.includes('doubt')
+      ) {
         detectedCat = 'side_eye';
-      } else if (lowerIn.includes('lmao') || lowerIn.includes('rofl') || lowerIn.includes('dead af') || lowerIn.includes('dying rn')) {
+      } else if (
+        lowerIn.includes('lmao') ||
+        lowerIn.includes('rofl') ||
+        lowerIn.includes('dead af') ||
+        lowerIn.includes('dying rn')
+      ) {
         detectedCat = 'lol';
       } else if (lowerIn.includes('mind blown') || lowerIn.includes('shocking') || lowerIn.includes('no way bro')) {
         detectedCat = 'wonder';
-      } else if (Math.random() < (1 / 6)) {
+      } else if (Math.random() < 1 / 6) {
         // "Bullet in trigger out of 6" (~16.7% random chance when eligible after text messages):
         const pool = ['joy', 'lol', 'side_eye', 'cool'];
         detectedCat = pool[Math.floor(Math.random() * pool.length)];
@@ -1270,7 +1636,9 @@ async function writeAndSendReply(queueEntry, flight) {
 
       if (detectedCat) {
         stickerType = detectedCat;
-        console.log(`🎯 [Media Governor Triggered]: Auto-attached [${detectedCat}] (cadence satisfied & 1/6 bullet chance hit)`);
+        console.log(
+          `🎯 [Media Governor Triggered]: Auto-attached [${detectedCat}] (cadence satisfied & 1/6 bullet chance hit)`,
+        );
       }
     }
 
@@ -1298,7 +1666,9 @@ async function writeAndSendReply(queueEntry, flight) {
       humanTypingDelayMs = Math.min(300 + charLength * 4, 1200);
     }
 
-    console.log(`⏳ [Realistic Human Typing Delay]: ${humanTypingDelayMs}ms for ${charLength} characters (ultra-short: ${isUltraShort})...`);
+    console.log(
+      `⏳ [Realistic Human Typing Delay]: ${humanTypingDelayMs}ms for ${charLength} characters (ultra-short: ${isUltraShort})...`,
+    );
 
     // Keep typing indicator actively pulsing on Instagram every 3.5 seconds so it NEVER drops while typing
     instagramService.sendSenderAction(senderId, 'typing_on', creatorAccessToken).catch(() => {});
@@ -1312,7 +1682,9 @@ async function writeAndSendReply(queueEntry, flight) {
       clearInterval(typingPulseInterval);
     }
 
-    console.log(`✨ [AI Reply]: ${String(replyText || "").length} chars to ${senderId} ${stickerType ? `[Media/Sticker: ${stickerType}]` : ""}`);
+    console.log(
+      `✨ [AI Reply]: ${String(replyText || '').length} chars to ${senderId} ${stickerType ? `[Media/Sticker: ${stickerType}]` : ''}`,
+    );
 
     // The wait above can be up to ~34s: drop this reply if it was replaced, or AI was switched off meanwhile
     if (flight.cancelled) {
@@ -1325,11 +1697,24 @@ async function writeAndSendReply(queueEntry, flight) {
     // have been flipped while the reply was being written
     const [latestMemory, latestConfig] = await Promise.all([
       UserMemory.findById(userMemory._id, { aiEnabled: 1, replyToMessages: 1, username: 1, name: 1 }).lean(),
-      config?._id ? PersonaConfig.findById(config._id, { globalBotActive: 1, chatMode: 1, excludedContactIds: 1, includedContactIds: 1 }).lean() : null,
+      config?._id
+        ? PersonaConfig.findById(config._id, {
+            globalBotActive: 1,
+            chatMode: 1,
+            excludedContactIds: 1,
+            includedContactIds: 1,
+          }).lean()
+        : null,
     ]);
     const latest = latestMemory || userMemory;
     const switchedOff = !aiRepliesTo(
-      { senderId, handle: latest.username, name: latest.name, aiEnabled: latest.aiEnabled, replyToMessages: latest.replyToMessages },
+      {
+        senderId,
+        handle: latest.username,
+        name: latest.name,
+        aiEnabled: latest.aiEnabled,
+        replyToMessages: latest.replyToMessages,
+      },
       latestConfig || config,
       { includeGlobal: true },
     );
@@ -1341,14 +1726,27 @@ async function writeAndSendReply(queueEntry, flight) {
 
     // The reaction goes on their latest message first (before any words, like a person would)
     if (reactPlan.react && !flight.cancelled) {
-      const reacted = await instagramService.sendMessageReaction(senderId, lastMid, reactPlan.reaction || 'love', creatorAccessToken);
+      const reacted = await instagramService.sendMessageReaction(
+        senderId,
+        lastMid,
+        reactPlan.reaction || 'love',
+        creatorAccessToken,
+      );
       if (reactOnly) {
         if (reacted) {
-          console.log(`${humanPacing.REACTIONS[reacted] || '❤️'} [React Only]: Reacted to ${senderId}'s message instead of replying${aiFailed ? ' (the AI could not write a reply)' : ''}.`);
+          console.log(
+            `${humanPacing.REACTIONS[reacted] || '❤️'} [React Only]: Reacted to ${senderId}'s message instead of replying${aiFailed ? ' (the AI could not write a reply)' : ''}.`,
+          );
           // Kept in the history so the AI knows it already reacted (and won't only react twice in a row)
           await Message.create({
-            ownerId: ownerUser?._id || null, senderId: recipientId, recipientId: senderId, role: 'assistant',
-            text: humanPacing.reactRecord(reacted), mid: `react_${Date.now()}`, sentByAI: true, timestamp: new Date(),
+            ownerId: ownerUser?._id || null,
+            senderId: recipientId,
+            recipientId: senderId,
+            role: 'assistant',
+            text: humanPacing.reactRecord(reacted),
+            mid: `react_${Date.now()}`,
+            sentByAI: true,
+            timestamp: new Date(),
           }).catch(err => console.warn('⚠️ [React Only] Could not save the reaction:', err.message));
         }
         await afterTurn('');
@@ -1359,17 +1757,30 @@ async function writeAndSendReply(queueEntry, flight) {
     // Never agree for the owner: if they just asked for something that needs the owner and the
     // reply says yes, a holding line goes out instead (the owner was emailed and decides)
     // Checked on their message itself (instant), not only on the AI's slower importance check
-    if (replyText && !isBusinessTenant && commitsOwner(replyText) &&
-        (asksForCommitment(combinedText) ||
-         await importantService.recentNeedsYou(userMemory.ownerId || null, senderId).catch(() => false))) {
-      console.log(`🛑 [No commitment] Reply "${replyText.slice(0, 60)}" would agree for the owner; sending a holding reply.`);
+    if (
+      replyText &&
+      !isBusinessTenant &&
+      commitsOwner(replyText) &&
+      (asksForCommitment(combinedText) ||
+        (await importantService.recentNeedsYou(userMemory.ownerId || null, senderId).catch(() => false)))
+    ) {
+      console.log(
+        `🛑 [No commitment] Reply "${replyText.slice(0, 60)}" would agree for the owner; sending a holding reply.`,
+      );
       replyText = holdingReply();
       // The Voice Check page shows what really went out, not the draft that was stopped
       if (ownerUser?._id) {
-        require('./models/VoiceCheckLog').findOneAndUpdate(
-          { ownerId: ownerUser._id, senderId: String(senderId), createdAt: { $gte: new Date(Date.now() - 5 * 60 * 1000) } },
-          { $set: { final: replyText, status: 'blocked' } }, { sort: { createdAt: -1 } },
-        ).catch(() => {});
+        require('./models/VoiceCheckLog')
+          .findOneAndUpdate(
+            {
+              ownerId: ownerUser._id,
+              senderId: String(senderId),
+              createdAt: { $gte: new Date(Date.now() - 5 * 60 * 1000) },
+            },
+            { $set: { final: replyText, status: 'blocked' } },
+            { sort: { createdAt: -1 } },
+          )
+          .catch(() => {});
       }
     }
 
@@ -1378,7 +1789,8 @@ async function writeAndSendReply(queueEntry, flight) {
     const deliveredBubbles = [];
     if (hasText) {
       // Personal replies with two distinct thoughts go out as 2-3 bubbles, 1-2s apart (§15.6.5)
-      const bubbles = (isBusinessTenant || !enabledFeatures.antiAiHumanMimicry) ? [replyText] : splitIntoBubbles(replyText);
+      const bubbles =
+        isBusinessTenant || !enabledFeatures.antiAiHumanMimicry ? [replyText] : splitIntoBubbles(replyText);
       // The database checks above take time too: the creator may have taken over meanwhile
       if (flight.cancelled) {
         console.log(`🛑 [Reply Superseded]: The creator took over ${senderId} just before sending; not sending.`);
@@ -1405,7 +1817,11 @@ async function writeAndSendReply(queueEntry, flight) {
     let mediaWasSent = false;
     if (stickerType && !flight.cancelled && stickerService.hasSticker(stickerType)) {
       // GIFs react to the HUMAN'S chat message, never our AI reply text
-      const stickerUrl = await stickerService.getStickerUrl(stickerType, combinedText, config?.ownerId ? { _id: config.ownerId } : null);
+      const stickerUrl = await stickerService.getStickerUrl(
+        stickerType,
+        combinedText,
+        config?.ownerId ? { _id: config.ownerId } : null,
+      );
       if (stickerUrl) {
         if (hasText) {
           await new Promise(resolve => setTimeout(resolve, 200));
@@ -1414,7 +1830,9 @@ async function writeAndSendReply(queueEntry, flight) {
           console.log(`🛑 [Sticker Dispatch]: Creator took over ${senderId}; sticker not sent.`);
         } else if (hasText) {
           try {
-            console.log(`🖼️ [Sticker Dispatch]: Sending accessory ${stickerType} sticker (${stickerUrl}) to ${senderId}...`);
+            console.log(
+              `🖼️ [Sticker Dispatch]: Sending accessory ${stickerType} sticker (${stickerUrl}) to ${senderId}...`,
+            );
             const accRes = await instagramService.sendImageMessage(senderId, stickerUrl, creatorAccessToken);
             if (accRes?.success) {
               mediaWasSent = true;
@@ -1446,7 +1864,10 @@ async function writeAndSendReply(queueEntry, flight) {
     let fallbackSent = false;
     if (!hasText && stickerSendResult?.success !== true && !flight.cancelled) {
       sendResult = await instagramService.sendTextMessage(senderId, fallbackReply, creatorAccessToken, lastMid);
-      if (sendResult?.success === true) { deliveredBubbles.push(fallbackReply); fallbackSent = true; }
+      if (sendResult?.success === true) {
+        deliveredBubbles.push(fallbackReply);
+        fallbackSent = true;
+      }
     }
 
     // Only persist if text delivery succeeded, or if sticker-only dispatch succeeded
@@ -1479,7 +1900,7 @@ async function writeAndSendReply(queueEntry, flight) {
         const bufEntry = { role: 'assistant', text: persistedText, timestamp: new Date() };
         await UserMemory.updateOne(
           { _id: userMemory._id },
-          { $push: { recentChatBuffer: { $each: [bufEntry], $slice: -10 } } }
+          { $push: { recentChatBuffer: { $each: [bufEntry], $slice: -10 } } },
         );
         await redisService.pushMessage(senderId, bufEntry);
         await redisService.invalidateUserMemory(senderId);
@@ -1506,51 +1927,67 @@ async function writeAndSendReply(queueEntry, flight) {
 
 // Status check endpoint
 // Public callers only get { status: 'ok' }; a signed-in superadmin gets the details
-app.get('/api/status', publicLimiter, (req, res, next) => {
-  const auth = req.get('authorization') || '';
-  if (!auth.startsWith('Bearer ')) return res.json({ status: 'ok' });
-  requireAuth(req, res, next);
-}, async (req, res) => {
-  if (!isSuperUser(req)) return res.json({ status: 'ok' });
-  try {
-    const config = (await PersonaConfig.findOne({ ownerId: req.user._id })) || (await PersonaConfig.findOne({ ownerId: null })) || {};
-    const totalUsers = await UserMemory.countDocuments();
-    const totalMessages = await Message.countDocuments();
-    const token = await instagramService.getAccessToken();
+app.get(
+  '/api/status',
+  publicLimiter,
+  (req, res, next) => {
+    const auth = req.get('authorization') || '';
+    if (!auth.startsWith('Bearer ')) return res.json({ status: 'ok' });
+    requireAuth(req, res, next);
+  },
+  async (req, res) => {
+    if (!isSuperUser(req)) return res.json({ status: 'ok' });
+    try {
+      const config =
+        (await PersonaConfig.findOne({ ownerId: req.user._id })) ||
+        (await PersonaConfig.findOne({ ownerId: null })) ||
+        {};
+      const totalUsers = await UserMemory.countDocuments();
+      const totalMessages = await Message.countDocuments();
+      const token = await instagramService.getAccessToken();
 
-    res.json({
-      status: 'ok',
-      creatorName: config.creatorName || '',
-      instagramHandle: config.instagramHandle || '',
-      globalBotActive: config.globalBotActive ?? true,
-      chatMode: config.chatMode || 'everyone',
-      hasPageAccessToken: !!(token && token.length > 10),
-      appId: process.env.META_APP_ID || '',
-      totalUsers,
-      totalMessages,
-      azureModel: azureOpenAI.defaultDeployment,
-    });
-  } catch (err) {
-    sendServerError(res, err, 'Status');
-  }
-});
+      res.json({
+        status: 'ok',
+        creatorName: config.creatorName || '',
+        instagramHandle: config.instagramHandle || '',
+        globalBotActive: config.globalBotActive ?? true,
+        chatMode: config.chatMode || 'everyone',
+        hasPageAccessToken: !!(token && token.length > 10),
+        appId: process.env.META_APP_ID || '',
+        totalUsers,
+        totalMessages,
+        azureModel: azureOpenAI.defaultDeployment,
+      });
+    } catch (err) {
+      sendServerError(res, err, 'Status');
+    }
+  },
+);
 
 // List all conversations
 app.get('/api/conversations', async (req, res) => {
   try {
     const users = await UserMemory.find(inMemories(req, {})).sort({ lastInteraction: -1 }).limit(50);
     // Last message of every contact, all lookups in parallel (was 50 lookups one after another)
-    const lastMessages = await Promise.all(users.map(u =>
-      Message.findOne(conversationMessages(u.ownerId, u.senderId)).sort({ createdAt: -1 }).select('text role timestamp createdAt').lean()));
+    const lastMessages = await Promise.all(
+      users.map(u =>
+        Message.findOne(conversationMessages(u.ownerId, u.senderId))
+          .sort({ createdAt: -1 })
+          .select('text role timestamp createdAt')
+          .lean(),
+      ),
+    );
     const conversations = users.map((u, i) => {
       const lastMessage = lastMessages[i];
       return {
         user: u,
-        lastMessage: lastMessage ? {
-          text: lastMessage.text,
-          role: lastMessage.role,
-          timestamp: lastMessage.timestamp || lastMessage.createdAt,
-        } : null,
+        lastMessage: lastMessage
+          ? {
+              text: lastMessage.text,
+              role: lastMessage.role,
+              timestamp: lastMessage.timestamp || lastMessage.createdAt,
+            }
+          : null,
       };
     });
 
@@ -1566,7 +2003,9 @@ app.get('/api/conversations/:senderId/messages', async (req, res) => {
     const { senderId } = req.params;
     const memory = await UserMemory.findOne(ownedMemoryQuery(req, senderId));
     if (!memory) return res.status(404).json({ error: 'User not found' });
-    const messages = await Message.find(conversationMessages(memory.ownerId, senderId)).sort({ createdAt: 1 }).limit(100);
+    const messages = await Message.find(conversationMessages(memory.ownerId, senderId))
+      .sort({ createdAt: 1 })
+      .limit(100);
 
     res.json({ memory, messages });
   } catch (err) {
@@ -1612,7 +2051,8 @@ app.post('/api/conversations/:senderId/send', async (req, res) => {
     if (!sendResult || sendResult.success !== true) {
       // Nothing reached Instagram: say so and do not store a message that was never delivered
       const e = sendResult?.error;
-      const reason = sendResult?.reason || (typeof e === 'string' ? e : e?.error?.message) || 'Instagram rejected the message';
+      const reason =
+        sendResult?.reason || (typeof e === 'string' ? e : e?.error?.message) || 'Instagram rejected the message';
       return res.status(502).json({ error: `Message not sent: ${reason}` });
     }
 
@@ -1631,17 +2071,21 @@ app.post('/api/conversations/:senderId/send', async (req, res) => {
     // Cancel any active AI debounce queue so the bot doesn't reply over the creator
     const key = contactKey(memory.ownerId, senderId);
     cancelInFlightReply(key);
+    dropQueuedReply(key);
     if (userDebounceQueues.has(key)) {
       clearTimeout(userDebounceQueues.get(key).timer);
       userDebounceQueues.delete(key);
     }
 
     // Update memory interaction time & reset reminder cycle to reactivate conversation
-    await UserMemory.updateOne({ _id: memory._id }, {
-      lastInteraction: new Date(),
-      lastReminderSentAt: null,
-      $inc: { messageCount: 1 }
-    });
+    await UserMemory.updateOne(
+      { _id: memory._id },
+      {
+        lastInteraction: new Date(),
+        lastReminderSentAt: null,
+        $inc: { messageCount: 1 },
+      },
+    );
 
     res.json({ success: true, message: newMsg, graphResult: sendResult });
   } catch (err) {
@@ -1653,16 +2097,16 @@ app.post('/api/conversations/:senderId/send', async (req, res) => {
 app.post('/api/conversations/:senderId/preferences', async (req, res) => {
   try {
     const { senderId } = req.params;
-    const { 
-      aiEnabled, 
-      replyToMessages, 
-      replyToReelsAndPosts, 
-      remindersEnabled, 
-      nickname, 
-      gender, 
+    const {
+      aiEnabled,
+      replyToMessages,
+      replyToReelsAndPosts,
+      remindersEnabled,
+      nickname,
+      gender,
       personalNotes,
       conversationStyle,
-      relationshipType
+      relationshipType,
     } = req.body;
 
     const memory = await UserMemory.findOne(ownedMemoryQuery(req, senderId));
@@ -1702,11 +2146,15 @@ app.put('/api/conversations/:senderId/memory', async (req, res) => {
     if (Array.isArray(facts)) {
       // a fact that was already there keeps its date and where it came from; a new one in this list is yours
       const before = new Map((memory.facts || []).map(f => [f.fact, f]));
-      memory.facts = facts.map(f => {
-        const text = typeof f === 'string' ? f : f?.fact;
-        const known = before.get(text);
-        return known ? { fact: known.fact, addedAt: known.addedAt, source: known.source } : { fact: text, source: 'you' };
-      }).filter(f => f.fact);
+      memory.facts = facts
+        .map(f => {
+          const text = typeof f === 'string' ? f : f?.fact;
+          const known = before.get(text);
+          return known
+            ? { fact: known.fact, addedAt: known.addedAt, source: known.source }
+            : { fact: text, source: 'you' };
+        })
+        .filter(f => f.fact);
     }
 
     await memory.save();
@@ -1747,7 +2195,6 @@ app.post('/api/memory/sync-all-history', async (req, res) => {
   }
 });
 
-
 // Get live UserMemory for a person (used by frontend 15s auto-refresh poll)
 app.get('/api/conversations/:senderId/memory', async (req, res) => {
   try {
@@ -1781,7 +2228,12 @@ app.post('/api/conversations/:senderId/fact', async (req, res) => {
 
 // Get Persona Configuration
 // Secrets (Instagram token, GIPHY key) are never sent back: the browser gets hasInstagramToken / hasGiphyKey
-const PERSONA_CHAT_MODES = PersonaConfig.schema.path('chatMode')?.enumValues || ['everyone', 'everyone_except', 'only_selected', 'paused'];
+const PERSONA_CHAT_MODES = PersonaConfig.schema.path('chatMode')?.enumValues || [
+  'everyone',
+  'everyone_except',
+  'only_selected',
+  'paused',
+];
 
 // The signed-in account's persona; the superadmin also owns the legacy ownerless one
 async function findOwnPersona(req) {
@@ -1797,9 +2249,12 @@ const personaForBrowser = (config, user) => {
       view.creatorName = user.firstName ? `${user.firstName} ${user.lastName || ''}`.trim() : user.username;
     }
     if (!view.instagramHandle) {
-      view.instagramHandle = user.instagramUsername ? `@${user.instagramUsername.replace(/^@/, '')}` : `@${user.username}`;
+      view.instagramHandle = user.instagramUsername
+        ? `@${user.instagramUsername.replace(/^@/, '')}`
+        : `@${user.username}`;
     }
-    view.instagramAccountId = view.instagramAccountId || user.instagram?.accountId || user.instagramAccountId || user.instagramId || '';
+    view.instagramAccountId =
+      view.instagramAccountId || user.instagram?.accountId || user.instagramAccountId || user.instagramId || '';
   }
   return view;
 };
@@ -1808,8 +2263,12 @@ app.get('/api/persona', async (req, res) => {
   try {
     let config = await findOwnPersona(req);
     if (!config) {
-      const displayName = req.user.firstName ? `${req.user.firstName} ${req.user.lastName || ''}`.trim() : req.user.username;
-      const handle = req.user.instagramUsername ? `@${req.user.instagramUsername.replace(/^@/, '')}` : `@${req.user.username}`;
+      const displayName = req.user.firstName
+        ? `${req.user.firstName} ${req.user.lastName || ''}`.trim()
+        : req.user.username;
+      const handle = req.user.instagramUsername
+        ? `@${req.user.instagramUsername.replace(/^@/, '')}`
+        : `@${req.user.username}`;
       config = await PersonaConfig.create({
         ownerId: req.user._id,
         creatorName: displayName,
@@ -1819,7 +2278,8 @@ app.get('/api/persona', async (req, res) => {
         characteristics: 'Friendly, helpful, approachable, authentic.',
         textingHabits: 'Casual lowercase, friendly, short messages.',
         replyRules: 'Default to natural friendly replies without sounding robotic.',
-        toneGuidelines: '1. Talk naturally like a real human.\n2. Keep replies engaging and warm.\n3. Never sound like a robot.',
+        toneGuidelines:
+          '1. Talk naturally like a real human.\n2. Keep replies engaging and warm.\n3. Never sound like a robot.',
         customKnowledge: `Account: ${handle}\nCreator: ${displayName}`,
         instagramAccountId: req.user.instagram?.accountId || req.user.instagramAccountId || '',
       });
@@ -1831,9 +2291,10 @@ app.get('/api/persona', async (req, res) => {
 });
 
 // Instagram account ids this user has already proven (OAuth / token flow), plus legacy linked ids
-const verifiedAccountIds = (user) => [user.instagram?.accountId, user.instagramAccountId, user.instagramId]
-  .map(v => String(v || '').trim())
-  .filter(Boolean);
+const verifiedAccountIds = user =>
+  [user.instagram?.accountId, user.instagramAccountId, user.instagramId]
+    .map(v => String(v || '').trim())
+    .filter(Boolean);
 
 // Asks Instagram which account a pasted token belongs to; returns its ids (empty on failure)
 async function accountIdsForToken(token) {
@@ -1841,18 +2302,24 @@ async function accountIdsForToken(token) {
   const ids = new Set();
   try {
     const ig = await axios.get('https://graph.instagram.com/v21.0/me', {
-      params: { fields: 'id,user_id,username', access_token: token }, timeout: 8000,
+      params: { fields: 'id,user_id,username', access_token: token },
+      timeout: 8000,
     });
     [ig.data?.id, ig.data?.user_id].forEach(v => v && ids.add(String(v)));
-  } catch (_) { /* not an Instagram Login token */ }
+  } catch (_) {
+    /* not an Instagram Login token */
+  }
   if (!ids.size) {
     try {
       const fb = await axios.get('https://graph.facebook.com/v21.0/me', {
-        params: { fields: 'id,instagram_business_account', access_token: token }, timeout: 8000,
+        params: { fields: 'id,instagram_business_account', access_token: token },
+        timeout: 8000,
       });
       const igb = fb.data?.instagram_business_account?.id;
       if (igb) ids.add(String(igb));
-    } catch (_) { /* invalid token */ }
+    } catch (_) {
+      /* invalid token */
+    }
   }
   return [...ids];
 }
@@ -1874,11 +2341,15 @@ app.get('/api/people/:senderId/memory', async (req, res) => {
 app.post('/api/people/:senderId/memory/reindex', async (req, res) => {
   try {
     const senderId = String(req.params.senderId);
-    if (!(await UserMemory.exists(ownedMemoryQuery(req, senderId)))) return res.status(404).json({ error: 'User not found' });
+    if (!(await UserMemory.exists(ownedMemoryQuery(req, senderId))))
+      return res.status(404).json({ error: 'User not found' });
     // Handed to the background indexer (front of the queue): it finishes even if you close the page
     await PersonMemory.updateOne(
       { ownerId: req.user._id, senderId },
-      { $set: { dirty: true, priority: Date.now(), forceRebuild: true, errorCount: 0, status: 'pending' }, $setOnInsert: { ownerId: req.user._id, senderId } },
+      {
+        $set: { dirty: true, priority: Date.now(), forceRebuild: true, errorCount: 0, status: 'pending' },
+        $setOnInsert: { ownerId: req.user._id, senderId },
+      },
       { upsert: true },
     );
     res.json({ success: true });
@@ -1895,7 +2366,12 @@ app.post('/api/people/:senderId/memory/doubts/:doubtId', async (req, res) => {
     const d = mem?.doubts?.id(req.params.doubtId);
     if (!d) return res.status(404).json({ error: 'Question not found.' });
     // "@handle" tags become "Name (@handle)", so the right person is linked
-    const answer = await expandMentions(req.user._id, String(req.body?.answer || '').trim().slice(0, 400));
+    const answer = await expandMentions(
+      req.user._id,
+      String(req.body?.answer || '')
+        .trim()
+        .slice(0, 400),
+    );
     if (answer) {
       d.status = 'answered';
       d.answer = answer;
@@ -1907,8 +2383,14 @@ app.post('/api/people/:senderId/memory/doubts/:doubtId', async (req, res) => {
     await mem.save();
     // Fixed right away, not at the next health check: the answer goes through "Fix with AI",
     // which updates their records (birthday, people in their life, notes...) and says what changed
-    const changes = answer ? await autoFixFromAnswer(req, senderId, `The AI asked me: "${d.question}"
-My answer: ${answer}`) : [];
+    const changes = answer
+      ? await autoFixFromAnswer(
+          req,
+          senderId,
+          `The AI asked me: "${d.question}"
+My answer: ${answer}`,
+        )
+      : [];
     res.json({ success: true, changes });
   } catch (err) {
     sendServerError(res, err);
@@ -1922,9 +2404,17 @@ My answer: ${answer}`) : [];
 async function autoFixFromAnswer(req, senderId, content) {
   try {
     const out = await require('./services/fixChatService').chat({
-      ownerId: req.user._id, senderId, mq: ownedMemoryQuery(req, senderId), gq: inGraph(req, { senderId }),
-      messages: [{ role: 'user', content: `${content}
-Update their records from this if it adds or changes something (people in their life, birthday, notes, facts). Do not ask questions.` }],
+      ownerId: req.user._id,
+      senderId,
+      mq: ownedMemoryQuery(req, senderId),
+      gq: inGraph(req, { senderId }),
+      messages: [
+        {
+          role: 'user',
+          content: `${content}
+Update their records from this if it adds or changes something (people in their life, birthday, notes, facts). Do not ask questions.`,
+        },
+      ],
     });
     return Array.isArray(out?.changes) ? out.changes : [];
   } catch (err) {
@@ -1937,12 +2427,22 @@ Update their records from this if it adds or changes something (people in their 
 app.post('/api/people/:senderId/memory/correct', async (req, res) => {
   try {
     const senderId = String(req.params.senderId);
-    const text = await expandMentions(req.user._id, String(req.body?.text || '').trim().slice(0, 500));
+    const text = await expandMentions(
+      req.user._id,
+      String(req.body?.text || '')
+        .trim()
+        .slice(0, 500),
+    );
     if (!text) return res.status(400).json({ error: 'Write what the AI should know.' });
-    if (!(await UserMemory.exists(ownedMemoryQuery(req, senderId)))) return res.status(404).json({ error: 'User not found' });
+    if (!(await UserMemory.exists(ownedMemoryQuery(req, senderId))))
+      return res.status(404).json({ error: 'User not found' });
     await PersonMemory.updateOne(
       { ownerId: req.user._id, senderId },
-      { $push: { ownerFacts: { text, at: new Date() } }, $set: { rebuildDoc: true, dirty: true, priority: Date.now() }, $setOnInsert: { ownerId: req.user._id, senderId } },
+      {
+        $push: { ownerFacts: { text, at: new Date() } },
+        $set: { rebuildDoc: true, dirty: true, priority: Date.now() },
+        $setOnInsert: { ownerId: req.user._id, senderId },
+      },
       { upsert: true },
     );
     const changes = await autoFixFromAnswer(req, senderId, `Correction about them: ${text}`);
@@ -1958,9 +2458,16 @@ app.post('/api/people/:senderId/fix-chat', async (req, res) => {
     const senderId = String(req.params.senderId);
     const messages = Array.isArray(req.body?.messages) ? [...req.body.messages] : [];
     const last = messages[messages.length - 1];
-    if (last?.role === 'user') messages[messages.length - 1] = { ...last, content: await expandMentions(req.user._id, String(last.content || '')) };
+    if (last?.role === 'user')
+      messages[messages.length - 1] = {
+        ...last,
+        content: await expandMentions(req.user._id, String(last.content || '')),
+      };
     const out = await require('./services/fixChatService').chat({
-      ownerId: req.user._id, senderId, mq: ownedMemoryQuery(req, senderId), gq: inGraph(req, { senderId }),
+      ownerId: req.user._id,
+      senderId,
+      mq: ownedMemoryQuery(req, senderId),
+      gq: inGraph(req, { senderId }),
       messages,
     });
     res.json(out);
@@ -1973,9 +2480,23 @@ app.post('/api/people/:senderId/fix-chat', async (req, res) => {
 // Every open question the AI has for you, across everyone (Home review list and bell)
 app.get('/api/memory-index/questions', async (req, res) => {
   try {
-    const people = await PersonMemory.find({ ownerId: req.user._id, 'doubts.status': 'open' }, { senderId: 1, name: 1, doubts: 1 }).lean();
-    const items = people.flatMap(p => (p.doubts || []).filter(d => d.status === 'open')
-      .map(d => ({ _id: d._id, senderId: p.senderId, name: p.name, question: d.question, about: d.about, askedAt: d.askedAt })))
+    const people = await PersonMemory.find(
+      { ownerId: req.user._id, 'doubts.status': 'open' },
+      { senderId: 1, name: 1, doubts: 1 },
+    ).lean();
+    const items = people
+      .flatMap(p =>
+        (p.doubts || [])
+          .filter(d => d.status === 'open')
+          .map(d => ({
+            _id: d._id,
+            senderId: p.senderId,
+            name: p.name,
+            question: d.question,
+            about: d.about,
+            askedAt: d.askedAt,
+          })),
+      )
       .sort((a, b) => new Date(b.askedAt) - new Date(a.askedAt));
     res.json({ items, total: items.length, people: people.length });
   } catch (err) {
@@ -1988,8 +2509,14 @@ app.get('/api/memory-index/agent', async (req, res) => {
   try {
     const AgentAction = require('./models/AgentAction');
     const [items, reviewed] = await Promise.all([
-      AgentAction.find({ $or: [{ ownerId: req.user._id }, { kind: 'cleanup' }] }).sort({ at: -1 }).limit(20).lean(),
-      PersonMemory.countDocuments({ ownerId: req.user._id, lastReviewedAt: { $gte: new Date(Date.now() - 24 * 3600 * 1000) } }),
+      AgentAction.find({ $or: [{ ownerId: req.user._id }, { kind: 'cleanup' }] })
+        .sort({ at: -1 })
+        .limit(20)
+        .lean(),
+      PersonMemory.countDocuments({
+        ownerId: req.user._id,
+        lastReviewedAt: { $gte: new Date(Date.now() - 24 * 3600 * 1000) },
+      }),
     ]);
     res.json({ items, reviewedToday: reviewed });
   } catch (err) {
@@ -2000,16 +2527,43 @@ app.get('/api/memory-index/agent', async (req, res) => {
 // Indexing progress for everyone (AI Memory page): like Spotlight's "Indexing..." status
 app.get('/api/memory-index', async (req, res) => {
   try {
-    const people = await PersonMemory.find({ ownerId: req.user._id },
-      { senderId: 1, name: 1, brainScore: 1, bond: 1, status: 1, totalMessages: 1, indexedMessages: 1, chunkCount: 1, lastIndexedAt: 1, dirty: 1, error: 1 })
-      .sort({ totalMessages: -1 }).lean();
+    const people = await PersonMemory.find(
+      { ownerId: req.user._id },
+      {
+        senderId: 1,
+        name: 1,
+        brainScore: 1,
+        bond: 1,
+        status: 1,
+        totalMessages: 1,
+        indexedMessages: 1,
+        chunkCount: 1,
+        lastIndexedAt: 1,
+        dirty: 1,
+        error: 1,
+      },
+    )
+      .sort({ totalMessages: -1 })
+      .lean();
     const total = people.reduce((n, p) => n + (p.totalMessages || 0), 0);
     const done = people.reduce((n, p) => n + Math.min(p.indexedMessages || 0, p.totalMessages || 0), 0);
     // Friendship score per person: the same closeness the replies use (labels, chats, the bond read from chats)
     const { computeCloseness } = require('./services/closeness');
     const [cards, mems] = await Promise.all([
-      SocialGraph.find(inGraph(req, { senderId: { $in: people.map(p => p.senderId) } }), { senderId: 1, category: 1, relationshipToSam: 1, chatsCount: 1, closenessOverride: 1 }).lean(),
-      UserMemory.find(inMemories(req, { senderId: { $in: people.map(p => p.senderId) } }), { senderId: 1, relationshipType: 1, messageCount: 1, createdAt: 1, lastInteraction: 1 }).lean(),
+      SocialGraph.find(inGraph(req, { senderId: { $in: people.map(p => p.senderId) } }), {
+        senderId: 1,
+        category: 1,
+        relationshipToSam: 1,
+        chatsCount: 1,
+        closenessOverride: 1,
+      }).lean(),
+      UserMemory.find(inMemories(req, { senderId: { $in: people.map(p => p.senderId) } }), {
+        senderId: 1,
+        relationshipType: 1,
+        messageCount: 1,
+        createdAt: 1,
+        lastInteraction: 1,
+      }).lean(),
     ]);
     const cardBy = new Map(cards.map(c => [String(c.senderId), c]));
     const memBy = new Map(mems.map(m => [String(m.senderId), m]));
@@ -2017,13 +2571,25 @@ app.get('/api/memory-index', async (req, res) => {
       const c = cardBy.get(String(p.senderId)) || {};
       const m = memBy.get(String(p.senderId)) || {};
       const f = computeCloseness({
-        category: c.category, relationshipToSam: c.relationshipToSam, relationshipType: m.relationshipType,
-        chatsCount: c.chatsCount || m.messageCount, firstSeen: m.createdAt, lastSeen: m.lastInteraction,
-        override: c.closenessOverride || '', memoryBond: p.bond || '', familyRole: socialGraphService.familyRole,
+        category: c.category,
+        relationshipToSam: c.relationshipToSam,
+        relationshipType: m.relationshipType,
+        chatsCount: c.chatsCount || m.messageCount,
+        firstSeen: m.createdAt,
+        lastSeen: m.lastInteraction,
+        override: c.closenessOverride || '',
+        memoryBond: p.bond || '',
+        familyRole: socialGraphService.familyRole,
       });
       p.friendship = { score: f.score, level: f.level, reasons: f.reasons.slice(0, 3) };
     }
-    res.json({ people, total, done, overall: overallScore(people), ready: people.filter(p => p.status === 'ready').length });
+    res.json({
+      people,
+      total,
+      done,
+      overall: overallScore(people),
+      ready: people.filter(p => p.status === 'ready').length,
+    });
   } catch (err) {
     sendServerError(res, err);
   }
@@ -2033,30 +2599,79 @@ app.get('/api/memory-index', async (req, res) => {
 app.get('/api/priorities', async (req, res) => {
   try {
     // Anyone not ranked yet (new contacts, or never ranked): rank from the AI's memory right away
-    if (await SocialGraph.exists(inGraph(req, { senderId: { $nin: [null, ''] }, prioritySource: { $nin: ['auto', 'you'] } }))) {
-      await require('./services/autoPriority').refresh(req.user._id).catch(err => console.warn('⚠️ [Priority]', err.message));
+    if (
+      await SocialGraph.exists(
+        inGraph(req, { senderId: { $nin: [null, ''] }, prioritySource: { $nin: ['auto', 'you'] } }),
+      )
+    ) {
+      await require('./services/autoPriority')
+        .refresh(req.user._id)
+        .catch(err => console.warn('⚠️ [Priority]', err.message));
     }
-    const nodes = await SocialGraph.find(inGraph(req, { senderId: { $exists: true, $nin: [null, ''] } }),
-      { senderId: 1, name: 1, instagramHandle: 1, profilePic: 1, category: 1, relationshipToSam: 1, chatsCount: 1, priority: 1, priorityRank: 1, prioritySource: 1, priorityReason: 1, closenessOverride: 1 }).lean();
+    const nodes = await SocialGraph.find(inGraph(req, { senderId: { $exists: true, $nin: [null, ''] } }), {
+      senderId: 1,
+      name: 1,
+      instagramHandle: 1,
+      profilePic: 1,
+      category: 1,
+      relationshipToSam: 1,
+      chatsCount: 1,
+      priority: 1,
+      priorityRank: 1,
+      prioritySource: 1,
+      priorityReason: 1,
+      closenessOverride: 1,
+    }).lean();
     // Not you: your own account shows up as a contact when you message yourself
-    const me = new Set([req.user.username, req.user.instagramUsername].filter(Boolean).map(h => String(h).replace(/^@+/, '').toLowerCase()));
-    const people = nodes.filter(n => !/^test_/.test(String(n.senderId)) && !me.has(String(n.instagramHandle || '').replace(/^@+/, '').toLowerCase()));
+    const me = new Set(
+      [req.user.username, req.user.instagramUsername]
+        .filter(Boolean)
+        .map(h => String(h).replace(/^@+/, '').toLowerCase()),
+    );
+    const people = nodes.filter(
+      n =>
+        !/^test_/.test(String(n.senderId)) &&
+        !me.has(
+          String(n.instagramHandle || '')
+            .replace(/^@+/, '')
+            .toLowerCase(),
+        ),
+    );
     const tierOrder = { top: 0, normal: 1, low: 2, '': 1 };
-    people.sort((a, b) => (tierOrder[a.priority || ''] - tierOrder[b.priority || ''])
-      || ((a.priorityRank ?? 1e9) - (b.priorityRank ?? 1e9)) || ((b.chatsCount || 0) - (a.chatsCount || 0)));
+    people.sort(
+      (a, b) =>
+        tierOrder[a.priority || ''] - tierOrder[b.priority || ''] ||
+        (a.priorityRank ?? 1e9) - (b.priorityRank ?? 1e9) ||
+        (b.chatsCount || 0) - (a.chatsCount || 0),
+    );
     res.json({ people, ranked: people.some(p => p.priority) });
-  } catch (err) { sendServerError(res, err); }
+  } catch (err) {
+    sendServerError(res, err);
+  }
 });
 app.put('/api/priorities', async (req, res) => {
   try {
     const list = Array.isArray(req.body?.people) ? req.body.people.slice(0, 2000) : [];
-    const ops = list.filter(p => p && p.senderId && ['', 'top', 'normal', 'low'].includes(p.priority || '')).map((p, i) => ({
-      // Only people you moved become yours (kept forever); the rest stay automatic
-      updateOne: { filter: inGraph(req, { senderId: String(p.senderId) }), update: { $set: { priority: p.priority || '', priorityRank: Number.isFinite(p.rank) ? p.rank : i + 1, ...(p.mine ? { prioritySource: 'you', priorityReason: 'you ranked them' } : {}) } } },
-    }));
+    const ops = list
+      .filter(p => p && p.senderId && ['', 'top', 'normal', 'low'].includes(p.priority || ''))
+      .map((p, i) => ({
+        // Only people you moved become yours (kept forever); the rest stay automatic
+        updateOne: {
+          filter: inGraph(req, { senderId: String(p.senderId) }),
+          update: {
+            $set: {
+              priority: p.priority || '',
+              priorityRank: Number.isFinite(p.rank) ? p.rank : i + 1,
+              ...(p.mine ? { prioritySource: 'you', priorityReason: 'you ranked them' } : {}),
+            },
+          },
+        },
+      }));
     if (ops.length) await SocialGraph.bulkWrite(ops, { ordered: false });
     res.json({ ok: true, saved: ops.length });
-  } catch (err) { sendServerError(res, err); }
+  } catch (err) {
+    sendServerError(res, err);
+  }
 });
 
 // Back to automatic: forget your manual ranking and rank everyone from memory again
@@ -2065,14 +2680,18 @@ app.post('/api/priorities/auto', async (req, res) => {
     await SocialGraph.updateMany(inGraph(req, { prioritySource: 'you' }), { $set: { prioritySource: 'auto' } });
     const changed = await require('./services/autoPriority').refresh(req.user._id);
     res.json({ ok: true, changed });
-  } catch (err) { sendServerError(res, err); }
+  } catch (err) {
+    sendServerError(res, err);
+  }
 });
 
 // Reminders this person asked for (People page > Shared > Reminders); cancel one
 app.get('/api/people/:senderId/reminders', async (req, res) => {
   try {
     const items = await Reminder.find({ ownerId: req.user._id, senderId: String(req.params.senderId) })
-      .sort({ dueAt: -1 }).limit(100).lean();
+      .sort({ dueAt: -1 })
+      .limit(100)
+      .lean();
     res.json({ items });
   } catch (err) {
     sendServerError(res, err);
@@ -2082,7 +2701,10 @@ app.get('/api/people/:senderId/reminders', async (req, res) => {
 app.post('/api/reminders/:id/cancel', async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Bad id.' });
-    const r = await Reminder.updateOne({ _id: req.params.id, ownerId: req.user._id, status: 'pending' }, { $set: { status: 'cancelled', note: 'cancelled by you' } });
+    const r = await Reminder.updateOne(
+      { _id: req.params.id, ownerId: req.user._id, status: 'pending' },
+      { $set: { status: 'cancelled', note: 'cancelled by you' } },
+    );
     res.json({ success: r.modifiedCount > 0 });
   } catch (err) {
     sendServerError(res, err);
@@ -2093,7 +2715,9 @@ app.post('/api/reminders/:id/cancel', async (req, res) => {
 app.get('/api/people/:senderId/shared', async (req, res) => {
   try {
     const items = await SharedItem.find({ ownerId: req.user._id, senderId: String(req.params.senderId) })
-      .sort({ createdAt: -1 }).limit(200).lean();
+      .sort({ createdAt: -1 })
+      .limit(200)
+      .lean();
     res.json({ items });
   } catch (err) {
     sendServerError(res, err);
@@ -2103,7 +2727,9 @@ app.get('/api/people/:senderId/shared', async (req, res) => {
 app.get('/api/shared/needs-you', async (req, res) => {
   try {
     const items = await SharedItem.find({ ownerId: req.user._id, needsYou: true, status: { $ne: 'done' } })
-      .sort({ createdAt: -1 }).limit(50).lean();
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .lean();
     res.json({ items });
   } catch (err) {
     sendServerError(res, err);
@@ -2113,7 +2739,8 @@ app.get('/api/shared/needs-you', async (req, res) => {
 app.patch('/api/shared/:id', async (req, res) => {
   try {
     const status = req.body?.status;
-    if (!['new', 'seen', 'done'].includes(status)) return res.status(400).json({ error: 'status must be new, seen or done.' });
+    if (!['new', 'seen', 'done'].includes(status))
+      return res.status(400).json({ error: 'status must be new, seen or done.' });
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Bad id.' });
     await SharedItem.updateOne({ _id: req.params.id, ownerId: req.user._id }, { $set: { status } });
     res.json({ success: true });
@@ -2129,7 +2756,10 @@ app.get('/api/shared/:id/file', async (req, res) => {
     if (!item?.fileId) return res.status(404).json({ error: 'File not found.' });
     res.setHeader('Content-Type', item.contentType || 'application/octet-stream');
     res.setHeader('Cache-Control', 'private, max-age=86400');
-    importantService.openFile(item.fileId).on('error', () => res.status(404).end()).pipe(res);
+    importantService
+      .openFile(item.fileId)
+      .on('error', () => res.status(404).end())
+      .pipe(res);
   } catch (err) {
     sendServerError(res, err);
   }
@@ -2138,68 +2768,142 @@ app.get('/api/shared/:id/file', async (req, res) => {
 // Texting-style quiz (Persona & AI Studio > Take the quiz)
 const quizService = require('./services/quizService');
 const QuizSession = require('./models/QuizSession');
-const quizView = s => ({ id: s._id, status: s.status, answered: s.answers.length, appliedAt: s.appliedAt,
-  history: s.answers.map(a => ({ itemId: a.itemId, from: a.from, text: a.text, personName: a.personName, realReply: a.realReply, answer: a.answer, skipped: a.skipped, aiGuess: a.aiGuess, score: a.score, style: a.style, meaning: a.meaning, note: a.note })) });
+const quizView = s => ({
+  id: s._id,
+  status: s.status,
+  answered: s.answers.length,
+  appliedAt: s.appliedAt,
+  history: s.answers.map(a => ({
+    itemId: a.itemId,
+    from: a.from,
+    text: a.text,
+    personName: a.personName,
+    realReply: a.realReply,
+    answer: a.answer,
+    skipped: a.skipped,
+    aiGuess: a.aiGuess,
+    score: a.score,
+    style: a.style,
+    meaning: a.meaning,
+    note: a.note,
+  })),
+});
 // For the Home nudge: how many quiz messages are waiting and how close the AI is (never creates a quiz)
 app.get('/api/quiz/status', async (req, res) => {
   try {
     const s = await QuizSession.findOne({ ownerId: req.user._id, status: 'active' }).sort({ createdAt: -1 }).lean();
-    const all = await QuizSession.find({ ownerId: req.user._id }, { 'answers.score': 1, 'answers.at': 1 }).sort({ createdAt: -1 }).limit(5).lean();
+    const all = await QuizSession.find({ ownerId: req.user._id }, { 'answers.score': 1, 'answers.at': 1 })
+      .sort({ createdAt: -1 })
+      .limit(5)
+      .lean();
     const scores = all.flatMap(x => (x.answers || []).map(a => a.score)).filter(Number.isFinite);
-    const total = s ? (s.items?.length || 60) : 0;
+    const total = s ? s.items?.length || 60 : 0;
     const answered = s ? (s.answers || []).length : 0;
-    const lastAt = all.flatMap(x => (x.answers || []).map(a => a.at)).filter(Boolean).sort().pop() || null;
-    res.json({ waiting: s ? Math.max(0, total - answered) : null, answered, total, match: scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null, lastAt });
-  } catch (err) { sendServerError(res, err); }
+    const lastAt =
+      all
+        .flatMap(x => (x.answers || []).map(a => a.at))
+        .filter(Boolean)
+        .sort()
+        .pop() || null;
+    res.json({
+      waiting: s ? Math.max(0, total - answered) : null,
+      answered,
+      total,
+      match: scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : null,
+      lastAt,
+    });
+  } catch (err) {
+    sendServerError(res, err);
+  }
 });
 app.post('/api/quiz/start', async (req, res) => {
   try {
     const { session, next, total, cast, ranked, items } = await quizService.start(req.user._id);
-    const withPerson = i => i && ({ ...i, person: i.personId ? { senderId: i.personId, name: i.personName, profilePic: i.profilePic || '' } : (cast[i.id] || null) });
+    const withPerson = i =>
+      i && {
+        ...i,
+        person: i.personId
+          ? { senderId: i.personId, name: i.personName, profilePic: i.profilePic || '' }
+          : cast[i.id] || null,
+      };
     res.json({ session: quizView(session), next: withPerson(next), total, ranked, items: items.map(withPerson) });
-  } catch (err) { sendServerError(res, err); }
+  } catch (err) {
+    sendServerError(res, err);
+  }
 });
 app.post('/api/quiz/:id/answer', async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Bad id.' });
     const { itemId, text, skip } = req.body || {};
     if (!skip && !String(text || '').trim()) return res.status(400).json({ error: 'Type your reply, or skip.' });
-    const out = await quizService.answer(req.user._id, req.params.id, { itemId: String(itemId || ''), text, skip: !!skip });
+    const out = await quizService.answer(req.user._id, req.params.id, {
+      itemId: String(itemId || ''),
+      text,
+      skip: !!skip,
+    });
     res.json({ result: out.result, next: out.next, session: quizView(out.session) });
-  } catch (err) { res.status(400).json({ error: err.message }); }
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 app.post('/api/quiz/:id/finish', async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Bad id.' });
     const out = await quizService.finish(req.user._id, req.params.id);
     res.json({ draft: out.draft, average: out.average, session: quizView(out.session) });
-  } catch (err) { res.status(400).json({ error: err.message }); }
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 app.post('/api/quiz/:id/apply', async (req, res) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ error: 'Bad id.' });
     res.json(await quizService.apply(req.user._id, req.params.id));
-  } catch (err) { res.status(400).json({ error: err.message }); }
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 app.post('/api/quiz/restart', async (req, res) => {
   try {
     await QuizSession.updateMany({ ownerId: req.user._id, status: 'active' }, { $set: { status: 'done' } });
     const { session, next, total, cast, ranked, items } = await quizService.start(req.user._id);
-    const withPerson = i => i && ({ ...i, person: i.personId ? { senderId: i.personId, name: i.personName, profilePic: i.profilePic || '' } : (cast[i.id] || null) });
+    const withPerson = i =>
+      i && {
+        ...i,
+        person: i.personId
+          ? { senderId: i.personId, name: i.personName, profilePic: i.profilePic || '' }
+          : cast[i.id] || null,
+      };
     res.json({ session: quizView(session), next: withPerson(next), total, ranked, items: items.map(withPerson) });
-  } catch (err) { sendServerError(res, err); }
+  } catch (err) {
+    sendServerError(res, err);
+  }
 });
 
 // Check-ins the AI starts itself (Chat Rules page): on/off, who (friend or close), quiet time before one
 app.get('/api/checkins', async (req, res) => {
   try {
     const c = await findOwnPersona(req);
-    const recent = await Message.find({ ownerId: req.user._id, isCheckIn: true }).sort({ createdAt: -1 }).limit(10)
-      .select('recipientId text createdAt').lean();
+    const recent = await Message.find({ ownerId: req.user._id, isCheckIn: true })
+      .sort({ createdAt: -1 })
+      .limit(10)
+      .select('recipientId text createdAt')
+      .lean();
     // Everyone the AI is on for: the list to pick from when "Pick people" is chosen
-    const contacts = (await UserMemory.find({ ownerId: req.user._id, aiEnabled: true, senderId: { $not: /^test_/ } },
-      { senderId: 1, name: 1, username: 1, profilePic: 1, lastInteraction: 1 }).sort({ lastInteraction: -1 }).limit(500).lean())
-      .map(m => ({ senderId: String(m.senderId), name: m.name || m.username || 'Someone', handle: m.username || '', profilePic: m.profilePic || '' }));
+    const contacts = (
+      await UserMemory.find(
+        { ownerId: req.user._id, aiEnabled: true, senderId: { $not: /^test_/ } },
+        { senderId: 1, name: 1, username: 1, profilePic: 1, lastInteraction: 1 },
+      )
+        .sort({ lastInteraction: -1 })
+        .limit(500)
+        .lean()
+    ).map(m => ({
+      senderId: String(m.senderId),
+      name: m.name || m.username || 'Someone',
+      handle: m.username || '',
+      profilePic: m.profilePic || '',
+    }));
     res.json({
       enabled: c?.checkInsEnabled !== false,
       who: c?.checkInWho || 'all',
@@ -2224,11 +2928,14 @@ app.put('/api/checkins', async (req, res) => {
       set.checkInWho = b.who;
     }
     if (b.people !== undefined) {
-      if (!Array.isArray(b.people) || b.people.length > 500) return res.status(400).json({ error: 'people must be a list of up to 500 ids.' });
+      if (!Array.isArray(b.people) || b.people.length > 500)
+        return res.status(400).json({ error: 'people must be a list of up to 500 ids.' });
       set.checkInPeople = [...new Set(b.people.map(x => String(x).slice(0, 64)).filter(Boolean))];
     }
-    if (b.idleHours !== undefined) set.checkInIdleHours = Math.min(20, Math.max(2, Math.round(Number(b.idleHours) || 4)));
-    if (b.dailyLimit !== undefined) set.checkInDailyLimit = Math.min(30, Math.max(1, Math.round(Number(b.dailyLimit) || 6)));
+    if (b.idleHours !== undefined)
+      set.checkInIdleHours = Math.min(20, Math.max(2, Math.round(Number(b.idleHours) || 4)));
+    if (b.dailyLimit !== undefined)
+      set.checkInDailyLimit = Math.min(30, Math.max(1, Math.round(Number(b.dailyLimit) || 6)));
     const c = await findOwnPersona(req);
     if (!c) return res.status(404).json({ error: 'Set up your persona first.' });
     await PersonaConfig.updateOne({ _id: c._id }, { $set: set });
@@ -2280,7 +2987,8 @@ app.put('/api/persona', async (req, res) => {
       const tokenIds = pastedToken ? await accountIdsForToken(pastedToken) : [];
       if (!tokenIds.includes(cleanAccountId)) {
         return res.status(400).json({
-          error: 'This Instagram account id could not be verified. Connect Instagram with the Connect button, or paste a valid access token for this account.',
+          error:
+            'This Instagram account id could not be verified. Connect Instagram with the Connect button, or paste a valid access token for this account.',
         });
       }
     }
@@ -2310,7 +3018,8 @@ app.put('/api/persona', async (req, res) => {
     if (chatMode !== undefined) config.chatMode = chatMode;
     if (excludedContactIds !== undefined) config.excludedContactIds = excludedContactIds;
     if (includedContactIds !== undefined) config.includedContactIds = includedContactIds;
-    if (typingDelaySeconds !== undefined && typingDelaySeconds !== null) config.typingDelaySeconds = Number(typingDelaySeconds);
+    if (typingDelaySeconds !== undefined && typingDelaySeconds !== null)
+      config.typingDelaySeconds = Number(typingDelaySeconds);
     // A blank token field means "unchanged" (tokens are not sent back to the browser); disconnecting has its own route
     const tokenEncrypted = Boolean(pastedToken) && cryptoService.isConfigured();
     if (pastedToken) config.instagramPageAccessToken = tokenEncrypted ? '' : pastedToken;
@@ -2325,16 +3034,26 @@ app.put('/api/persona', async (req, res) => {
       const current = config.businessPolicy || {};
       config.businessPolicy = {
         timezone: String(bp.timezone || current.timezone || 'Asia/Kolkata').trim(),
-        workingDays: Array.isArray(bp.workingDays) ? bp.workingDays.map(Number).filter(d => d >= 0 && d <= 6) : current.workingDays,
+        workingDays: Array.isArray(bp.workingDays)
+          ? bp.workingDays.map(Number).filter(d => d >= 0 && d <= 6)
+          : current.workingDays,
         openTime: hhmm(bp.openTime, current.openTime || '09:00'),
         closeTime: hhmm(bp.closeTime, current.closeTime || '18:00'),
         outOfHoursMessage: String(bp.outOfHoursMessage ?? current.outOfHoursMessage ?? '').slice(0, 500),
-        escalationKeywords: Array.isArray(bp.escalationKeywords) ? bp.escalationKeywords.map(s => String(s).trim()).filter(Boolean).slice(0, 50) : current.escalationKeywords,
+        escalationKeywords: Array.isArray(bp.escalationKeywords)
+          ? bp.escalationKeywords
+              .map(s => String(s).trim())
+              .filter(Boolean)
+              .slice(0, 50)
+          : current.escalationKeywords,
         refundPolicy: String(bp.refundPolicy ?? current.refundPolicy ?? '').slice(0, 2000),
         allowDiscounts: bp.allowDiscounts !== undefined ? Boolean(bp.allowDiscounts) : Boolean(current.allowDiscounts),
         discountPolicy: String(bp.discountPolicy ?? current.discountPolicy ?? '').slice(0, 2000),
         customRules: Array.isArray(bp.customRules)
-          ? bp.customRules.filter(r => r && r.when && r.directive).slice(0, 20).map(r => ({ when: String(r.when).slice(0, 300), directive: String(r.directive).slice(0, 500) }))
+          ? bp.customRules
+              .filter(r => r && r.when && r.directive)
+              .slice(0, 20)
+              .map(r => ({ when: String(r.when).slice(0, 300), directive: String(r.directive).slice(0, 500) }))
           : current.customRules,
       };
     }
@@ -2344,12 +3063,17 @@ app.put('/api/persona', async (req, res) => {
 
     if (cleanAccountId !== undefined) req.user.instagramAccountId = cleanAccountId;
     // creatorName is the full name; storing it all in firstName showed the surname twice
-    const [firstName, ...rest] = String(creatorName || '').trim().split(/\s+/);
+    const [firstName, ...rest] = String(creatorName || '')
+      .trim()
+      .split(/\s+/);
     if (firstName) {
       req.user.firstName = firstName;
       req.user.lastName = rest.join(' ');
     }
-    if (instagramHandle !== undefined) req.user.instagramUsername = String(instagramHandle || '').trim().replace(/^@/, '');
+    if (instagramHandle !== undefined)
+      req.user.instagramUsername = String(instagramHandle || '')
+        .trim()
+        .replace(/^@/, '');
     if (pastedToken) {
       setUserInstagram(req.user, {
         token: pastedToken,
@@ -2369,8 +3093,9 @@ app.put('/api/persona', async (req, res) => {
 // GIPHY API Proxy: lets frontend search & preview trending reaction GIFs securely
 // GIPHY calls use the signed-in account's own key; limit and rating are cleaned before going into the URL
 async function giphyParams(req, extra = {}) {
-  const config = (await PersonaConfig.findOne({ ownerId: req.user._id }))
-    || (isSuperUser(req) ? await PersonaConfig.findOne({ ownerId: null }) : null);
+  const config =
+    (await PersonaConfig.findOne({ ownerId: req.user._id })) ||
+    (isSuperUser(req) ? await PersonaConfig.findOne({ ownerId: null }) : null);
   const apiKey = (config && config.giphyApiKey) || process.env.GIPHY_API_KEY || '';
   if (!apiKey) return null;
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 50);
@@ -2421,7 +3146,8 @@ app.get('/api/banners', async (req, res) => {
   const photos = await unsplashCache.getPhotos(topic);
   // Never let browsers keep an empty list (missing key / Unsplash down), or banners stay plain for an hour
   res.set('Cache-Control', photos.length ? 'public, max-age=3600' : 'no-store');
-  if (!photos.length && !process.env.UNSPLASH_ACCESS_KEY) console.warn('[unsplash] UNSPLASH_ACCESS_KEY is not set; banners use gradients');
+  if (!photos.length && !process.env.UNSPLASH_ACCESS_KEY)
+    console.warn('[unsplash] UNSPLASH_ACCESS_KEY is not set; banners use gradients');
   res.json({ success: true, topic, photos });
 });
 
@@ -2429,7 +3155,8 @@ app.get('/api/banners', async (req, res) => {
 app.delete('/api/simulator/chat', async (req, res) => {
   try {
     const raw = String(req.query?.testSenderId || '');
-    if (!/^test_[A-Za-z0-9_-]{1,120}$/.test(raw)) return res.status(400).json({ error: 'Only test chats can be cleared.' });
+    if (!/^test_[A-Za-z0-9_-]{1,120}$/.test(raw))
+      return res.status(400).json({ error: 'Only test chats can be cleared.' });
     const testSenderId = `${raw}_${req.user._id}`;
     await Message.deleteMany(conversationMessages(req.user._id, testSenderId));
     await UserMemory.deleteOne({ ownerId: req.user._id, senderId: testSenderId });
@@ -2443,7 +3170,8 @@ app.delete('/api/simulator/chat', async (req, res) => {
 app.post('/api/simulator/chat', async (req, res) => {
   try {
     const { testUsername = 'alex_design', messageText } = req.body || {};
-    if (typeof messageText !== 'string' || !messageText.trim()) return res.status(400).json({ error: 'messageText is required' });
+    if (typeof messageText !== 'string' || !messageText.trim())
+      return res.status(400).json({ error: 'messageText is required' });
     if (typeof testUsername !== 'string') return res.status(400).json({ error: 'testUsername must be text.' });
     // Test senders are kept per account; a real contact can only be simulated by its owner
     let testSenderId = String(req.body?.testSenderId || 'test_fan_01');
@@ -2454,10 +3182,14 @@ app.post('/api/simulator/chat', async (req, res) => {
     }
 
     // 1. Get or create memory for test user
-    const userMemory = await memoryService.getOrCreateUserMemory(testSenderId, {
-      username: testUsername,
-      name: testUsername,
-    }, /^test_/.test(testSenderId) ? { ownerId: req.user._id } : await contactMemOpts(req, testSenderId));
+    const userMemory = await memoryService.getOrCreateUserMemory(
+      testSenderId,
+      {
+        username: testUsername,
+        name: testUsername,
+      },
+      /^test_/.test(testSenderId) ? { ownerId: req.user._id } : await contactMemOpts(req, testSenderId),
+    );
 
     if (!userMemory.ownerId) {
       userMemory.ownerId = req.user._id;
@@ -2476,7 +3208,9 @@ app.post('/api/simulator/chat', async (req, res) => {
     await redisService.pushMessage(testSenderId, { role: 'user', text: messageText, timestamp: new Date() });
 
     // 3. Get recent history
-    const history = await Message.find(conversationMessages(userMemory.ownerId, testSenderId)).sort({ createdAt: -1 }).limit(10);
+    const history = await Message.find(conversationMessages(userMemory.ownerId, testSenderId))
+      .sort({ createdAt: -1 })
+      .limit(10);
     history.reverse();
 
     // 4. Generate AI response with the signed-in creator's persona (personal or business rules)
@@ -2524,10 +3258,7 @@ app.delete('/api/conversations/:senderId/facts', async (req, res) => {
     const { fact } = req.body;
     if (!fact) return res.status(400).json({ error: 'Fact is required' });
 
-    await UserMemory.updateOne(
-      ownedMemoryQuery(req, senderId),
-      { $pull: { facts: { fact: String(fact) } } }
-    );
+    await UserMemory.updateOne(ownedMemoryQuery(req, senderId), { $pull: { facts: { fact: String(fact) } } });
     res.json({ success: true });
   } catch (err) {
     sendServerError(res, err);
@@ -2538,7 +3269,7 @@ app.delete('/api/conversations/:senderId/facts', async (req, res) => {
 app.post('/api/test-token', requireAuth, async (req, res) => {
   try {
     if (!isSuperUser(req)) return res.status(403).json({ error: 'Superadmin only' });
-    const token = req.body.token || await instagramService.getAccessToken();
+    const token = req.body.token || (await instagramService.getAccessToken());
     if (!token) return res.status(400).json({ error: 'No token provided or configured.' });
 
     const axios = require('axios');
@@ -2546,7 +3277,7 @@ app.post('/api/test-token', requireAuth, async (req, res) => {
       params: {
         fields: 'id,name,accounts',
         access_token: token,
-      }
+      },
     });
 
     res.json({ success: true, data: response.data });
@@ -2566,9 +3297,8 @@ app.get('/api/media-vault', async (req, res) => {
   try {
     const { category } = req.query;
     const mediaOwner = ownedBy(req);
-    const filter = category && category !== 'all'
-      ? { ...mediaOwner, category: String(category).toLowerCase().trim() }
-      : mediaOwner;
+    const filter =
+      category && category !== 'all' ? { ...mediaOwner, category: String(category).toLowerCase().trim() } : mediaOwner;
     const items = await MediaVault.find(filter).sort({ createdAt: -1 });
     const categories = await stickerService.getAllCategories(req.user);
     res.json({ success: true, items, categories });
@@ -2581,7 +3311,9 @@ app.get('/api/media-vault', async (req, res) => {
 app.post('/api/media-vault/upload', upload.single('media'), async (req, res) => {
   try {
     if (!req.file) {
-      const error = req.uploadRejected ? 'Only GIF, PNG, JPG, WEBP or MP4 files can be uploaded.' : 'No media file was uploaded.';
+      const error = req.uploadRejected
+        ? 'Only GIF, PNG, JPG, WEBP or MP4 files can be uploaded.'
+        : 'No media file was uploaded.';
       return res.status(400).json({ error });
     }
     if (!fileMatchesType(req.file.path, (req.file.mimetype || '').toLowerCase())) {
@@ -2589,7 +3321,11 @@ app.post('/api/media-vault/upload', upload.single('media'), async (req, res) => 
       return res.status(400).json({ error: 'This file is not a real GIF, JPG, PNG, WebP or MP4.' });
     }
     const { category = 'joy', name, caption, keywords } = req.body;
-    const cleanCat = (typeof category === 'string' && category ? category : 'joy').toLowerCase().trim().replace(/[^a-z0-9_]/g, '') || 'joy';
+    const cleanCat =
+      (typeof category === 'string' && category ? category : 'joy')
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9_]/g, '') || 'joy';
 
     const mime = (req.file.mimetype || '').toLowerCase();
     const ext = path.extname(req.file.originalname).toLowerCase();
@@ -2602,7 +3338,10 @@ app.post('/api/media-vault/upload', upload.single('media'), async (req, res) => 
 
     const parsedKeywords = Array.isArray(keywords)
       ? keywords.map(k => k.trim().toLowerCase()).filter(Boolean)
-      : (keywords || '').split(',').map(k => k.trim().toLowerCase()).filter(Boolean);
+      : (keywords || '')
+          .split(',')
+          .map(k => k.trim().toLowerCase())
+          .filter(Boolean);
 
     const newMedia = await MediaVault.create({
       name: name && name.trim() ? name.trim() : req.file.originalname,
@@ -2617,7 +3356,9 @@ app.post('/api/media-vault/upload', upload.single('media'), async (req, res) => 
       storedFilename: req.file.filename,
     });
 
-    console.log(`📸 [Media Vault Upload]: Saved ${mediaType} under category "${cleanCat}": ${fileUrl} for @${req.user?.username || 'user'}`);
+    console.log(
+      `📸 [Media Vault Upload]: Saved ${mediaType} under category "${cleanCat}": ${fileUrl} for @${req.user?.username || 'user'}`,
+    );
     res.json({ success: true, item: newMedia });
   } catch (err) {
     console.error('❌ Media Vault upload error:', err);
@@ -2635,11 +3376,17 @@ app.post('/api/media-vault', async (req, res) => {
     if (!isHttpUrl(url)) {
       return res.status(400).json({ error: 'Media URL must be an http(s) link' });
     }
-    const cleanCat = String(category || 'joy').toLowerCase().trim().replace(/[^a-z0-9_]/g, '');
+    const cleanCat = String(category || 'joy')
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9_]/g, '');
 
     const parsedKeywords = Array.isArray(keywords)
       ? keywords.map(k => String(k).trim().toLowerCase()).filter(Boolean)
-      : String(keywords || '').split(',').map(k => k.trim().toLowerCase()).filter(Boolean);
+      : String(keywords || '')
+          .split(',')
+          .map(k => k.trim().toLowerCase())
+          .filter(Boolean);
 
     const newMedia = await MediaVault.create({
       name: typeof name === 'string' && name.trim() ? name.trim() : 'Reaction Media',
@@ -2673,10 +3420,16 @@ app.post('/api/media-vault/batch', async (req, res) => {
     for (const item of itemsToInsert.slice(0, 100)) {
       // Only http(s) links; anything else is skipped
       if (!item || typeof item.url !== 'string' || !isHttpUrl(item.url)) continue;
-      const cleanCat = String(item.category || 'joy').toLowerCase().trim().replace(/[^a-z0-9_]/g, '');
+      const cleanCat = String(item.category || 'joy')
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9_]/g, '');
       const parsedKeywords = Array.isArray(item.keywords)
         ? item.keywords.map(k => String(k).trim().toLowerCase()).filter(Boolean)
-        : String(item.keywords || '').split(',').map(k => k.trim().toLowerCase()).filter(Boolean);
+        : String(item.keywords || '')
+            .split(',')
+            .map(k => k.trim().toLowerCase())
+            .filter(Boolean);
 
       const url = item.url.trim();
       if (seen.has(url)) continue;
@@ -2693,7 +3446,9 @@ app.post('/api/media-vault/batch', async (req, res) => {
         ownerUsername: req.user?.username || '',
       });
     }
-    const already = new Set(docs.length ? await MediaVault.distinct('url', { ...ownerFilter, url: { $in: docs.map(d => d.url) } }) : []);
+    const already = new Set(
+      docs.length ? await MediaVault.distinct('url', { ...ownerFilter, url: { $in: docs.map(d => d.url) } }) : [],
+    );
     const fresh = docs.filter(d => !already.has(d.url));
     const created = fresh.length ? await MediaVault.insertMany(fresh, { ordered: false }) : [];
 
@@ -2710,12 +3465,19 @@ app.put('/api/media-vault/:id', async (req, res) => {
     const query = { _id: req.params.id, ...ownedBy(req) };
     const update = {};
     if (name !== undefined) update.name = String(name ?? '').trim();
-    if (category !== undefined) update.category = String(category ?? '').toLowerCase().trim().replace(/[^a-z0-9_]/g, '');
+    if (category !== undefined)
+      update.category = String(category ?? '')
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9_]/g, '');
     if (caption !== undefined) update.caption = String(caption ?? '').trim();
     if (keywords !== undefined) {
       update.keywords = Array.isArray(keywords)
         ? keywords.map(k => String(k).trim().toLowerCase()).filter(Boolean)
-        : String(keywords || '').split(',').map(k => k.trim().toLowerCase()).filter(Boolean);
+        : String(keywords || '')
+            .split(',')
+            .map(k => k.trim().toLowerCase())
+            .filter(Boolean);
     }
 
     const updated = await MediaVault.findOneAndUpdate(query, update, { returnDocument: 'after' });
@@ -2751,9 +3513,12 @@ app.delete('/api/media-vault/:id', async (req, res) => {
     // the URL is never trusted, so one account can't delete another's file
     if (item.storedFilename) {
       const filePath = resolveInsideDir(uploadsDir, item.storedFilename);
-      const stillUsed = filePath && await MediaVault.exists({ _id: { $ne: item._id }, storedFilename: item.storedFilename });
+      const stillUsed =
+        filePath && (await MediaVault.exists({ _id: { $ne: item._id }, storedFilename: item.storedFilename }));
       if (filePath && !stillUsed && fs.existsSync(filePath)) {
-        try { fs.unlinkSync(filePath); } catch (_) {}
+        try {
+          fs.unlinkSync(filePath);
+        } catch (_) {}
       }
     }
 
@@ -2801,13 +3566,17 @@ app.post('/api/media-vault/categories', async (req, res) => {
     if (typeof category !== 'string' || !category.trim()) {
       return res.status(400).json({ error: 'Category identifier is required' });
     }
-    const cleanCat = category.toLowerCase().trim().replace(/[^a-z0-9_]/g, '');
+    const cleanCat = category
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9_]/g, '');
     if (!cleanCat) return res.status(400).json({ error: 'Category must contain letters or numbers' });
 
     // Own persona (the superadmin's legacy one too); a new one starts from this account, never the
     // schema defaults, and never shadows the superadmin's legacy persona with an empty copy
     let config = await findOwnPersona(req);
-    if (!config) config = await PersonaConfig.create({ ownerId: req.user._id, ...PersonaConfig.starterFields(req.user) });
+    if (!config)
+      config = await PersonaConfig.create({ ownerId: req.user._id, ...PersonaConfig.starterFields(req.user) });
 
     config.customReactionCategories = config.customReactionCategories || [];
     if (!config.customReactionCategories.includes(cleanCat)) {
@@ -2830,14 +3599,19 @@ app.put('/api/media-vault/categories/:name', async (req, res) => {
     if (typeof newCategory !== 'string' || !newCategory.trim()) {
       return res.status(400).json({ error: 'New category name is required' });
     }
-    const cleanNew = newCategory.toLowerCase().trim().replace(/[^a-z0-9_]/g, '');
+    const cleanNew = newCategory
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9_]/g, '');
     // "!!!" cleans to nothing, which would move every item into a nameless category
     if (!cleanNew) return res.status(400).json({ error: 'Category must contain letters or numbers' });
 
     // 1. Update in PersonaConfig (the same persona adding a category uses, legacy one included)
     const config = await findOwnPersona(req);
     if (config && config.customReactionCategories) {
-      config.customReactionCategories = [...new Set(config.customReactionCategories.map(c => c === oldCat ? cleanNew : c))];
+      config.customReactionCategories = [
+        ...new Set(config.customReactionCategories.map(c => (c === oldCat ? cleanNew : c))),
+      ];
       await config.save();
     }
 
@@ -2901,17 +3675,20 @@ async function findCreatorByMetaUserId(metaUserId) {
 // Removes a creator's stored Instagram credentials: the plaintext legacy token, the encrypted
 // OAuth token (instagram.accessTokenEncrypted / iv / authTag) and the persona copy
 async function clearCreatorInstagramCredentials(creator) {
-  await User.updateOne({ _id: creator._id }, {
-    $set: {
-      instagramPageAccessToken: '',
-      igApprovalStatus: 'none',
-      'instagram.connected': false,
-      'instagram.accessTokenEncrypted': '',
-      'instagram.iv': '',
-      'instagram.authTag': '',
-      'instagram.tokenExpiresAt': null,
+  await User.updateOne(
+    { _id: creator._id },
+    {
+      $set: {
+        instagramPageAccessToken: '',
+        igApprovalStatus: 'none',
+        'instagram.connected': false,
+        'instagram.accessTokenEncrypted': '',
+        'instagram.iv': '',
+        'instagram.authTag': '',
+        'instagram.tokenExpiresAt': null,
+      },
     },
-  });
+  );
   await PersonaConfig.updateMany({ ownerId: creator._id }, { $set: { instagramPageAccessToken: '' } });
 }
 
@@ -2942,26 +3719,51 @@ app.post('/data-deletion', metaCallbackLimiter, async (req, res) => {
   const metaUserId = String(data.user_id);
   try {
     const creator = await findCreatorByMetaUserId(metaUserId);
-    const accountIds = [metaUserId, creator?.instagram?.accountId, creator?.instagramAccountId, creator?.instagramId].filter(Boolean);
+    const accountIds = [
+      metaUserId,
+      creator?.instagram?.accountId,
+      creator?.instagramAccountId,
+      creator?.instagramId,
+    ].filter(Boolean);
 
     // Conversations to/from the account, plus the user's own contact data if they were a DM contact
     const creatorRows = creator ? [{ ownerId: creator._id }] : [];
     const [messages, memories, nodes] = await Promise.all([
-      Message.deleteMany({ $or: [...creatorRows, { senderId: { $in: accountIds } }, { recipientId: { $in: accountIds } }] }),
+      Message.deleteMany({
+        $or: [...creatorRows, { senderId: { $in: accountIds } }, { recipientId: { $in: accountIds } }],
+      }),
       UserMemory.deleteMany({ $or: [...creatorRows, { senderId: { $in: accountIds } }] }),
-      SocialGraph.deleteMany(creator ? { $or: [{ ownerId: creator._id }, { senderId: { $in: accountIds } }] } : { senderId: { $in: accountIds } })
+      SocialGraph.deleteMany(
+        creator
+          ? { $or: [{ ownerId: creator._id }, { senderId: { $in: accountIds } }] }
+          : { senderId: { $in: accountIds } },
+      ),
     ]);
     if (creator) {
       await clearCreatorInstagramCredentials(creator);
-      await User.updateOne({ _id: creator._id }, { $set: { instagramId: '', instagramAccountId: '', instagramUsername: '', 'instagram.accountId': '', 'instagram.pageId': '', 'instagram.username': '' } });
+      await User.updateOne(
+        { _id: creator._id },
+        {
+          $set: {
+            instagramId: '',
+            instagramAccountId: '',
+            instagramUsername: '',
+            'instagram.accountId': '',
+            'instagram.pageId': '',
+            'instagram.username': '',
+          },
+        },
+      );
     }
     socialGraphService.clearCache();
 
     const confirmationCode = crypto.randomBytes(8).toString('hex');
-    console.log(`🗑️ Data deletion ${confirmationCode}: ${messages.deletedCount} messages, ${memories.deletedCount} memories, ${nodes.deletedCount} graph nodes (creator found: ${!!creator})`);
+    console.log(
+      `🗑️ Data deletion ${confirmationCode}: ${messages.deletedCount} messages, ${memories.deletedCount} memories, ${nodes.deletedCount} graph nodes (creator found: ${!!creator})`,
+    );
     res.json({
       url: `https://${req.get('host')}/data-deletion/status?code=${confirmationCode}`,
-      confirmation_code: confirmationCode
+      confirmation_code: confirmationCode,
     });
   } catch (err) {
     console.error('Data deletion error:', err.message);
@@ -2992,8 +3794,9 @@ app.get('/api/social-graph', async (req, res) => {
     if (now - (lastTrainGraphTime.get(trainKey) || 0) > 5 * 60 * 1000) {
       lastTrainGraphTime.set(trainKey, now);
       const trainOwners = isSuperUser(req) ? [req.user._id, null] : [req.user._id];
-      (async () => { for (const ownerId of trainOwners) await socialGraphService.trainGraphFromDB(UserMemory, Message, { ownerId }); })()
-        .catch(e => console.warn('trainGraph error:', e.message));
+      (async () => {
+        for (const ownerId of trainOwners) await socialGraphService.trainGraphFromDB(UserMemory, Message, { ownerId });
+      })().catch(e => console.warn('trainGraph error:', e.message));
     }
 
     // Only this account's contacts (the superadmin also sees legacy ownerless ones)
@@ -3010,10 +3813,12 @@ app.get('/api/social-graph', async (req, res) => {
           Message.distinct('recipientId', { ownerId: req.user._id, senderId: creatorIgId }),
         ]);
         const contactIds = new Set([...fromIds, ...toIds].filter(id => id && id !== creatorIgId));
-        const known = new Set(await SocialGraph.distinct('senderId', {
-          ownerId: req.user._id,
-          senderId: { $in: [...contactIds] }
-        }));
+        const known = new Set(
+          await SocialGraph.distinct('senderId', {
+            ownerId: req.user._id,
+            senderId: { $in: [...contactIds] },
+          }),
+        );
 
         for (const cid of contactIds) {
           if (!known.has(cid)) {
@@ -3022,22 +3827,22 @@ app.get('/api/social-graph', async (req, res) => {
               ownerId: req.user._id,
               $or: [
                 { senderId: cid, recipientId: creatorIgId },
-                { senderId: creatorIgId, recipientId: cid }
-              ]
+                { senderId: creatorIgId, recipientId: cid },
+              ],
             });
             const cleanU = (mem?.username || '').replace(/^@/, '').trim();
             await SocialGraph.create({
               ownerId: req.user._id,
               ownerUsername: req.user.username,
               senderId: cid,
-              name: mem?.name && !mem.name.startsWith('User_') ? mem.name : (cleanU || `User_${cid.slice(-4)}`),
+              name: mem?.name && !mem.name.startsWith('User_') ? mem.name : cleanU || `User_${cid.slice(-4)}`,
               instagramHandle: cleanU ? `@${cleanU}` : '',
               profilePic: mem?.profilePic || '',
               category: 'online_friend',
               chatsCount,
               reelsCount: 0,
               relationshipToSam: 'Friend',
-              lore: mem?.personalNotes ? [mem.personalNotes] : []
+              lore: mem?.personalNotes ? [mem.personalNotes] : [],
             }).catch(() => {});
           }
         }
@@ -3051,58 +3856,76 @@ app.get('/api/social-graph', async (req, res) => {
     // One query for all linked memories instead of one per person
     const linkedIds = [...new Set(nodes.map(n => n.senderId).filter(Boolean))];
     const memoryById = new Map(
-      (linkedIds.length ? await UserMemory.find(inMemories(req, { senderId: { $in: linkedIds } })) : []).map(m => [m.senderId, m])
+      (linkedIds.length ? await UserMemory.find(inMemories(req, { senderId: { $in: linkedIds } })) : []).map(m => [
+        m.senderId,
+        m,
+      ]),
     );
 
     // Attach UserMemory settings (aiEnabled, replyToMessages, replyToReelsAndPosts, profilePic, messageCount) to each node
-    const enrichedNodes = await Promise.all(nodes.map(async (n) => {
-      let effectiveSenderId = n.senderId || '';
-      let memory = effectiveSenderId ? (memoryById.get(effectiveSenderId) || null) : null;
+    const enrichedNodes = await Promise.all(
+      nodes.map(async n => {
+        let effectiveSenderId = n.senderId || '';
+        let memory = effectiveSenderId ? memoryById.get(effectiveSenderId) || null : null;
 
-      if (!memory && n.instagramHandle) {
-        const cleanU = n.instagramHandle.replace(/^@/, '').toLowerCase().trim();
-        memory = await UserMemory.findOne(inMemories(req, { username: new RegExp(`^${escapeRegex(cleanU)}$`, 'i') }));
-        if (memory && !effectiveSenderId) {
-          effectiveSenderId = memory.senderId;
-          // Persist the discovered senderId to social graph node
-          SocialGraph.updateOne({ _id: n._id }, { senderId: effectiveSenderId }).catch(() => {});
+        if (!memory && n.instagramHandle) {
+          const cleanU = n.instagramHandle.replace(/^@/, '').toLowerCase().trim();
+          memory = await UserMemory.findOne(inMemories(req, { username: new RegExp(`^${escapeRegex(cleanU)}$`, 'i') }));
+          if (memory && !effectiveSenderId) {
+            effectiveSenderId = memory.senderId;
+            // Persist the discovered senderId to social graph node
+            SocialGraph.updateOne({ _id: n._id }, { senderId: effectiveSenderId }).catch(() => {});
+          }
         }
-      }
 
-      // Only a real birthday entry counts (the first important date can be an exam or event)
-      const memoryDob = memory?.dob || (memory?.importantDates || []).find(d => /birth|bday/i.test(d?.title || ''))?.date || '';
+        // Only a real birthday entry counts (the first important date can be an exam or event)
+        const memoryDob =
+          memory?.dob || (memory?.importantDates || []).find(d => /birth|bday/i.test(d?.title || ''))?.date || '';
 
-      // Authoritative creator-scoped persistent chats & reels count (immune to cross-account pollution)
-      const chatsCount = typeof n.chatsCount === 'number' ? n.chatsCount : 0;
-      const reelsCount = typeof n.reelsCount === 'number' ? n.reelsCount : 0;
+        // Authoritative creator-scoped persistent chats & reels count (immune to cross-account pollution)
+        const chatsCount = typeof n.chatsCount === 'number' ? n.chatsCount : 0;
+        const reelsCount = typeof n.reelsCount === 'number' ? n.reelsCount : 0;
 
-      return {
-        ...n.toObject(),
-        senderId: effectiveSenderId,
-        category: n.category || (memory?.relationshipType ? (memory.relationshipType === 'collaborator' || memory.relationshipType === 'client' ? 'professional' : 'online_friend') : 'online_friend'),
-        dob: n.dob || memoryDob || '',
-        age: Number.isFinite(n.age) ? n.age : (Number.isFinite(memory?.age) ? memory.age : null),
-        personalNotes: n.personalNotes || (n.lore || []).join('\n'),
-        profilePic: memory?.profilePic || n.profilePic || '',
-        aiEnabled: memory ? memory.aiEnabled !== false : true,
-        replyToMessages: memory ? memory.replyToMessages !== false : true,
-        replyToReelsAndPosts: memory ? memory.replyToReelsAndPosts !== false : true,
-        messageCount: chatsCount,
-        chatsCount,
-        reelsCount,
-        lastInteraction: memory?.lastInteraction || n.updatedAt,
-        // newest things learned from the chat, with when (the person page shows these first)
-        learned: (memory?.facts || []).slice(-8).reverse().map(f => ({ fact: f.fact, at: f.addedAt })),
-        factsCount: memory?.facts?.length || 0,
-        chatSummary: memory?.rollingSummary && memory.rollingSummary !== 'First time contacting.' ? memory.rollingSummary : ''
-      };
-    }));
+        return {
+          ...n.toObject(),
+          senderId: effectiveSenderId,
+          category:
+            n.category ||
+            (memory?.relationshipType
+              ? memory.relationshipType === 'collaborator' || memory.relationshipType === 'client'
+                ? 'professional'
+                : 'online_friend'
+              : 'online_friend'),
+          dob: n.dob || memoryDob || '',
+          age: Number.isFinite(n.age) ? n.age : Number.isFinite(memory?.age) ? memory.age : null,
+          personalNotes: n.personalNotes || (n.lore || []).join('\n'),
+          profilePic: memory?.profilePic || n.profilePic || '',
+          aiEnabled: memory ? memory.aiEnabled !== false : true,
+          replyToMessages: memory ? memory.replyToMessages !== false : true,
+          replyToReelsAndPosts: memory ? memory.replyToReelsAndPosts !== false : true,
+          messageCount: chatsCount,
+          chatsCount,
+          reelsCount,
+          lastInteraction: memory?.lastInteraction || n.updatedAt,
+          // newest things learned from the chat, with when (the person page shows these first)
+          learned: (memory?.facts || [])
+            .slice(-8)
+            .reverse()
+            .map(f => ({ fact: f.fact, at: f.addedAt })),
+          factsCount: memory?.facts?.length || 0,
+          chatSummary:
+            memory?.rollingSummary && memory.rollingSummary !== 'First time contacting.' ? memory.rollingSummary : '',
+        };
+      }),
+    );
 
     // Authoritative backend deduplication by senderId, instagramHandle, or normalized name
     // (Map lookups instead of a scan of every kept node per node: linear time on this 8s poll)
     const deduplicatedNodes = [];
-    const seenSender = new Map(), seenHandle = new Map(), seenName = new Map();
-    const remember = (n) => {
+    const seenSender = new Map(),
+      seenHandle = new Map(),
+      seenName = new Map();
+    const remember = n => {
       const s = (n.senderId || '').trim();
       const h = (n.instagramHandle || '').replace(/^@/, '').toLowerCase().trim();
       const nm = (n.name || '').toLowerCase().trim();
@@ -3115,9 +3938,11 @@ app.get('/api/social-graph', async (req, res) => {
       const cleanHandle = (node.instagramHandle || '').replace(/^@/, '').toLowerCase().trim();
       const cleanName = (node.name || '').toLowerCase().trim();
 
-      const existing = (cleanSenderId && seenSender.get(cleanSenderId)) ||
+      const existing =
+        (cleanSenderId && seenSender.get(cleanSenderId)) ||
         (cleanHandle && seenHandle.get(cleanHandle)) ||
-        (cleanName && seenName.get(cleanName)) || null;
+        (cleanName && seenName.get(cleanName)) ||
+        null;
 
       if (!existing) {
         deduplicatedNodes.push(node);
@@ -3129,8 +3954,10 @@ app.get('/api/social-graph', async (req, res) => {
         if (!existing.profilePic && node.profilePic) existing.profilePic = node.profilePic;
         if (!existing.dob && node.dob) existing.dob = node.dob;
         if (!existing.personalNotes && node.personalNotes) existing.personalNotes = node.personalNotes;
-        if ((!existing.chatsCount || existing.chatsCount === 0) && node.chatsCount) existing.chatsCount = node.chatsCount;
-        if ((!existing.reelsCount || existing.reelsCount === 0) && node.reelsCount) existing.reelsCount = node.reelsCount;
+        if ((!existing.chatsCount || existing.chatsCount === 0) && node.chatsCount)
+          existing.chatsCount = node.chatsCount;
+        if ((!existing.reelsCount || existing.reelsCount === 0) && node.reelsCount)
+          existing.reelsCount = node.reelsCount;
       }
     }
 
@@ -3139,7 +3966,6 @@ app.get('/api/social-graph', async (req, res) => {
     sendServerError(res, err);
   }
 });
-
 
 // Instagram photo links expire after a few days. When a card's photo fails to load, the browser
 // sends that contact's id here; we ask Instagram for a fresh link and save it.
@@ -3150,8 +3976,9 @@ app.post('/api/social-graph/refresh-photos', async (req, res) => {
     const ids = cleanPhotoIds(req.body?.senderIds);
     if (!ids.length) return res.json({ photos: {} });
 
-    const token = (await getOwnerSendToken(req.user._id))
-      || (isSuperUser(req) ? (process.env.INSTAGRAM_PAGE_ACCESS_TOKEN || '').trim() : '');
+    const token =
+      (await getOwnerSendToken(req.user._id)) ||
+      (isSuperUser(req) ? (process.env.INSTAGRAM_PAGE_ACCESS_TOKEN || '').trim() : '');
     if (!token) return res.json({ photos: {} });
 
     const now = Date.now();
@@ -3161,14 +3988,16 @@ app.post('/api/social-graph/refresh-photos', async (req, res) => {
     due.forEach(m => photoRefreshAt.set(`${req.user._id}:${m.senderId}`, now));
 
     const photos = {};
-    await Promise.all(due.map(async m => {
-      const profile = await instagramService.getUserProfile(m.senderId, token);
-      const pic = profile?.profile_pic;
-      if (typeof pic !== 'string' || !pic.startsWith('https://')) return;
-      photos[m.senderId] = pic;
-      await UserMemory.updateOne({ _id: m._id }, { profilePic: pic });
-      await SocialGraph.updateMany({ ...ownedBy(req), senderId: m.senderId }, { profilePic: pic });
-    }));
+    await Promise.all(
+      due.map(async m => {
+        const profile = await instagramService.getUserProfile(m.senderId, token);
+        const pic = profile?.profile_pic;
+        if (typeof pic !== 'string' || !pic.startsWith('https://')) return;
+        photos[m.senderId] = pic;
+        await UserMemory.updateOne({ _id: m._id }, { profilePic: pic });
+        await SocialGraph.updateMany({ ...ownedBy(req), senderId: m.senderId }, { profilePic: pic });
+      }),
+    );
     res.json({ photos });
   } catch (err) {
     sendServerError(res, err);
@@ -3202,17 +4031,35 @@ app.post('/api/social-graph/node', async (req, res) => {
       connections,
       category,
       dob,
-      personalNotes
+      personalNotes,
     } = req.body || {};
 
     if (typeof name !== 'string' || !name.trim()) {
       return res.status(400).json({ error: 'Name is required' });
     }
     // Text fields must be text: an object or array here used to crash with a 500
-    const textFields = { instagramHandle, senderId, gender, relationshipToSam, lore, roastStyle, category, dob, personalNotes, relationship: req.body.relationship, handle: req.body.handle, dateOfBirth: req.body.dateOfBirth };
-    const badField = Object.entries(textFields).find(([k, v]) => v !== undefined && v !== null && typeof v !== 'string' && !(k === 'lore' && Array.isArray(v)));
+    const textFields = {
+      instagramHandle,
+      senderId,
+      gender,
+      relationshipToSam,
+      lore,
+      roastStyle,
+      category,
+      dob,
+      personalNotes,
+      relationship: req.body.relationship,
+      handle: req.body.handle,
+      dateOfBirth: req.body.dateOfBirth,
+    };
+    const badField = Object.entries(textFields).find(
+      ([k, v]) => v !== undefined && v !== null && typeof v !== 'string' && !(k === 'lore' && Array.isArray(v)),
+    );
     if (badField) return res.status(400).json({ error: `${badField[0]} must be text.` });
-    if ((aliases !== undefined && aliases !== null && !Array.isArray(aliases) && typeof aliases !== 'string') || (connections !== undefined && connections !== null && !Array.isArray(connections))) {
+    if (
+      (aliases !== undefined && aliases !== null && !Array.isArray(aliases) && typeof aliases !== 'string') ||
+      (connections !== undefined && connections !== null && !Array.isArray(connections))
+    ) {
       return res.status(400).json({ error: 'aliases and connections must be lists.' });
     }
 
@@ -3227,40 +4074,51 @@ app.post('/api/social-graph/node', async (req, res) => {
     if (Array.isArray(aliases)) {
       parsedAliases = aliases;
     } else if (typeof aliases === 'string') {
-      parsedAliases = aliases.split(',').map(a => a.trim().toLowerCase()).filter(Boolean);
+      parsedAliases = aliases
+        .split(',')
+        .map(a => a.trim().toLowerCase())
+        .filter(Boolean);
     }
 
     let parsedLore = [];
     if (Array.isArray(lore)) {
       parsedLore = lore;
     } else if (typeof lore === 'string') {
-      parsedLore = lore.split('\n').map(l => l.trim().replace(/^[•\-\*]\s*/, '')).filter(Boolean);
+      parsedLore = lore
+        .split('\n')
+        .map(l => l.trim().replace(/^[•\-\*]\s*/, ''))
+        .filter(Boolean);
     }
 
     let parsedConnections = [];
     if (Array.isArray(connections)) {
-      parsedConnections = connections.map(c => {
-        if (typeof c === 'string') {
-          return { targetName: c.trim(), relationship: 'connected', notes: '' };
-        }
-        return {
-          targetName: c.targetName || c.name || '',
-          relationship: c.relationship || c.rel || 'friend',
-          notes: c.notes || ''
-        };
-      }).filter(c => c.targetName);
-    } else if (typeof connections === 'string') {
-      parsedConnections = connections.split(',').map(c => {
-        const match = c.trim().match(/^([^(]+)(?:\(([^)]+)\))?/);
-        if (match) {
+      parsedConnections = connections
+        .map(c => {
+          if (typeof c === 'string') {
+            return { targetName: c.trim(), relationship: 'connected', notes: '' };
+          }
           return {
-            targetName: match[1].trim(),
-            relationship: (match[2] || 'friend').trim(),
-            notes: ''
+            targetName: c.targetName || c.name || '',
+            relationship: c.relationship || c.rel || 'friend',
+            notes: c.notes || '',
           };
-        }
-        return null;
-      }).filter(Boolean);
+        })
+        .filter(c => c.targetName);
+    } else if (typeof connections === 'string') {
+      parsedConnections = connections
+        .split(',')
+        .map(c => {
+          const match = c.trim().match(/^([^(]+)(?:\(([^)]+)\))?/);
+          if (match) {
+            return {
+              targetName: match[1].trim(),
+              relationship: (match[2] || 'friend').trim(),
+              notes: '',
+            };
+          }
+          return null;
+        })
+        .filter(Boolean);
     }
 
     let finalSenderId = senderId || req.body.senderId || '';
@@ -3270,7 +4128,9 @@ app.post('/api/social-graph/node', async (req, res) => {
     let finalProfilePic = req.body.profilePic || '';
     if (!finalSenderId && finalHandle) {
       const cleanU = finalHandle.replace(/^@/, '').toLowerCase().trim();
-      const matchedMem = await UserMemory.findOne(inMemories(req, { username: new RegExp(`^${escapeRegex(cleanU)}$`, 'i') }));
+      const matchedMem = await UserMemory.findOne(
+        inMemories(req, { username: new RegExp(`^${escapeRegex(cleanU)}$`, 'i') }),
+      );
       if (matchedMem) {
         finalSenderId = matchedMem.senderId;
         if (!finalProfilePic) finalProfilePic = matchedMem.profilePic;
@@ -3287,15 +4147,12 @@ app.post('/api/social-graph/node', async (req, res) => {
         $or: [
           { name: new RegExp(`^${escapeRegex(cleanOldName)}$`, 'i') },
           { name: new RegExp(`^${escapeRegex(cleanName)}$`, 'i') },
-          ...(finalSenderId ? [{ senderId: finalSenderId }] : [])
-        ]
+          ...(finalSenderId ? [{ senderId: finalSenderId }] : []),
+        ],
       };
     } else if (finalSenderId) {
       findQuery = {
-        $or: [
-          { name: new RegExp(`^${escapeRegex(cleanName)}$`, 'i') },
-          { senderId: finalSenderId }
-        ]
+        $or: [{ name: new RegExp(`^${escapeRegex(cleanName)}$`, 'i') }, { senderId: finalSenderId }],
       };
     }
 
@@ -3317,16 +4174,34 @@ app.post('/api/social-graph/node', async (req, res) => {
           connections: parsedConnections,
           ...(typeof req.body.chatsCount === 'number' ? { chatsCount: req.body.chatsCount } : {}),
           ...(typeof req.body.reelsCount === 'number' ? { reelsCount: req.body.reelsCount } : {}),
-          ...(Number.isFinite(req.body.roastiness) ? { roastiness: Math.min(Math.max(Math.round(req.body.roastiness), 0), 100) } : {}),
-          ...(typeof req.body.greetingStyle === 'string' ? { greetingStyle: req.body.greetingStyle.trim().slice(0, 120) } : {}),
-          ...(Array.isArray(req.body.greetingOptions) ? { greetingOptions: req.body.greetingOptions.map(w => String(w).trim().slice(0, 40)).filter(Boolean).slice(0, 20) } : {}),
-          ...(Array.isArray(req.body.avoidWords) ? { avoidWords: req.body.avoidWords.map(w => String(w).trim().slice(0, 40)).filter(Boolean).slice(0, 30) } : {}),
+          ...(Number.isFinite(req.body.roastiness)
+            ? { roastiness: Math.min(Math.max(Math.round(req.body.roastiness), 0), 100) }
+            : {}),
+          ...(typeof req.body.greetingStyle === 'string'
+            ? { greetingStyle: req.body.greetingStyle.trim().slice(0, 120) }
+            : {}),
+          ...(Array.isArray(req.body.greetingOptions)
+            ? {
+                greetingOptions: req.body.greetingOptions
+                  .map(w => String(w).trim().slice(0, 40))
+                  .filter(Boolean)
+                  .slice(0, 20),
+              }
+            : {}),
+          ...(Array.isArray(req.body.avoidWords)
+            ? {
+                avoidWords: req.body.avoidWords
+                  .map(w => String(w).trim().slice(0, 40))
+                  .filter(Boolean)
+                  .slice(0, 30),
+              }
+            : {}),
           ...(finalProfilePic ? { profilePic: finalProfilePic } : {}),
           ...(req.user ? { ownerId: req.user._id, ownerUsername: req.user.username } : {}),
-          updatedAt: new Date()
-        }
+          updatedAt: new Date(),
+        },
       },
-      { upsert: true, returnDocument: 'after' }
+      { upsert: true, returnDocument: 'after' },
     );
 
     // Keep UserMemory in sync with any custom counts
@@ -3343,19 +4218,26 @@ app.post('/api/social-graph/node', async (req, res) => {
     if (cleanOldName && cleanOldName.toLowerCase() !== cleanName.toLowerCase()) {
       // Everything the AI learned under the old name now says the new one (facts, notes, memory)
       if (updated?.senderId) {
-        await require('./services/renameService').renameEverywhere({
-          ownerId: req.user?._id || null, senderId: updated.senderId, oldName: cleanOldName, newName: cleanName,
-        }).catch(err => console.warn('⚠️ [Rename]', err.message));
+        await require('./services/renameService')
+          .renameEverywhere({
+            ownerId: req.user?._id || null,
+            senderId: updated.senderId,
+            oldName: cleanOldName,
+            newName: cleanName,
+          })
+          .catch(err => console.warn('⚠️ [Rename]', err.message));
       }
-      await SocialGraph.deleteMany(inGraph(req, {
-        name: new RegExp(`^${escapeRegex(cleanOldName)}$`, 'i'),
-        _id: { $ne: updated._id }
-      }));
+      await SocialGraph.deleteMany(
+        inGraph(req, {
+          name: new RegExp(`^${escapeRegex(cleanOldName)}$`, 'i'),
+          _id: { $ne: updated._id },
+        }),
+      );
       // Also update any connection in other friend nodes that referenced the old name
       await SocialGraph.updateMany(
         inGraph(req, { 'connections.targetName': new RegExp(`^${escapeRegex(cleanOldName)}$`, 'i') }),
         { $set: { 'connections.$[elem].targetName': cleanName } },
-        { arrayFilters: [{ 'elem.targetName': new RegExp(`^${escapeRegex(cleanOldName)}$`, 'i') }] }
+        { arrayFilters: [{ 'elem.targetName': new RegExp(`^${escapeRegex(cleanOldName)}$`, 'i') }] },
       );
     }
 
@@ -3363,24 +4245,23 @@ app.post('/api/social-graph/node', async (req, res) => {
     const dupsToDelete = Array.isArray(req.body.duplicateNamesToDelete) ? req.body.duplicateNamesToDelete : [];
     for (const dup of dupsToDelete) {
       if (dup && typeof dup === 'string' && dup.trim().toLowerCase() !== cleanName.toLowerCase()) {
-        await SocialGraph.deleteMany(inGraph(req, {
-          name: new RegExp(`^${escapeRegex(dup.trim())}$`, 'i'),
-          _id: { $ne: updated._id }
-        }));
+        await SocialGraph.deleteMany(
+          inGraph(req, {
+            name: new RegExp(`^${escapeRegex(dup.trim())}$`, 'i'),
+            _id: { $ne: updated._id },
+          }),
+        );
       }
     }
 
     if (finalSenderId) {
-      await UserMemory.findOneAndUpdate(
-        ownedMemoryQuery(req, finalSenderId),
-        {
-          $set: {
-            name: cleanName,
-            nickname: cleanName,
-            ...(finalDob ? { importantDates: [{ title: 'Birthday', date: finalDob }] } : {})
-          }
-        }
-      );
+      await UserMemory.findOneAndUpdate(ownedMemoryQuery(req, finalSenderId), {
+        $set: {
+          name: cleanName,
+          nickname: cleanName,
+          ...(finalDob ? { importantDates: [{ title: 'Birthday', date: finalDob }] } : {}),
+        },
+      });
     }
 
     socialGraphService.clearCache();
@@ -3393,16 +4274,20 @@ app.post('/api/social-graph/node', async (req, res) => {
 // Quick lookup contact by handle or name to auto-resolve sender ID and avatar
 app.get('/api/contacts/lookup', async (req, res) => {
   try {
-    const rawQuery = String(req.query.handle || req.query.username || req.query.query || '').replace(/^@/, '').trim();
+    const rawQuery = String(req.query.handle || req.query.username || req.query.query || '')
+      .replace(/^@/, '')
+      .trim();
     if (!rawQuery) return res.json({ found: false });
 
-    const memory = await UserMemory.findOne(inMemories(req, {
-      $or: [
-        { username: new RegExp(`^${escapeRegex(rawQuery)}$`, 'i') },
-        { name: new RegExp(`^${escapeRegex(rawQuery)}$`, 'i') },
-        { senderId: rawQuery }
-      ]
-    }));
+    const memory = await UserMemory.findOne(
+      inMemories(req, {
+        $or: [
+          { username: new RegExp(`^${escapeRegex(rawQuery)}$`, 'i') },
+          { name: new RegExp(`^${escapeRegex(rawQuery)}$`, 'i') },
+          { senderId: rawQuery },
+        ],
+      }),
+    );
 
     if (memory) {
       return res.json({
@@ -3412,7 +4297,7 @@ app.get('/api/contacts/lookup', async (req, res) => {
         name: memory.name,
         profilePic: memory.profilePic || '',
         category: memory.relationshipType,
-        messageCount: memory.messageCount || 0
+        messageCount: memory.messageCount || 0,
       });
     }
 
@@ -3453,26 +4338,35 @@ app.delete('/api/social-graph/node/:identifier', async (req, res) => {
 
     // 1. Find matching node (an exact id always wins over a name)
     const isObjectId = mongoose.Types.ObjectId.isValid(clean);
-    const node = (isObjectId ? await SocialGraph.findOne(inGraph(req, { _id: clean })) : null) || await SocialGraph.findOne(inGraph(req, {
-      $or: [
-        { name: new RegExp(`^${escapeRegex(clean)}$`, 'i') },
-        { senderId: clean },
-        { instagramHandle: new RegExp(`^@?${escapeRegex(clean.replace(/^@/, ''))}$`, 'i') }
-      ]
-    }));
+    const node =
+      (isObjectId ? await SocialGraph.findOne(inGraph(req, { _id: clean })) : null) ||
+      (await SocialGraph.findOne(
+        inGraph(req, {
+          $or: [
+            { name: new RegExp(`^${escapeRegex(clean)}$`, 'i') },
+            { senderId: clean },
+            { instagramHandle: new RegExp(`^@?${escapeRegex(clean.replace(/^@/, ''))}$`, 'i') },
+          ],
+        }),
+      ));
 
     const targetName = node ? node.name : clean;
-    const targetSenderId = node ? node.senderId : (clean.match(/^\d+$/) ? clean : '');
+    const targetSenderId = node ? node.senderId : clean.match(/^\d+$/) ? clean : '';
 
     // 2. Delete ONLY this person and its duplicate cards (same sender); others who share the name are different people
-    if (node) await SocialGraph.deleteMany(inGraph(req, { $or: [{ _id: node._id }, ...(targetSenderId ? [{ senderId: targetSenderId }] : [])] }));
+    if (node)
+      await SocialGraph.deleteMany(
+        inGraph(req, { $or: [{ _id: node._id }, ...(targetSenderId ? [{ senderId: targetSenderId }] : [])] }),
+      );
 
     // 3. Remove from other nodes' connections, unless someone else still has this name
-    const sameNameLeft = await SocialGraph.exists(inGraph(req, { name: new RegExp(`^${escapeRegex(targetName)}$`, 'i') }));
+    const sameNameLeft = await SocialGraph.exists(
+      inGraph(req, { name: new RegExp(`^${escapeRegex(targetName)}$`, 'i') }),
+    );
     if (!sameNameLeft) {
       await SocialGraph.updateMany(
         inGraph(req, { 'connections.targetName': new RegExp(`^${escapeRegex(targetName)}$`, 'i') }),
-        { $pull: { connections: { targetName: new RegExp(`^${escapeRegex(targetName)}$`, 'i') } } }
+        { $pull: { connections: { targetName: new RegExp(`^${escapeRegex(targetName)}$`, 'i') } } },
       );
     }
 
@@ -3493,37 +4387,42 @@ app.delete('/api/social-graph/node/:identifier', async (req, res) => {
   }
 });
 
-
-
 // AI Autofill fields for a person based on chat history & existing memory
 app.post('/api/social-graph/node/:name/ai-autofill', async (req, res) => {
   try {
     const { name } = req.params;
     const cleanName = name.trim();
-    const node = await SocialGraph.findOne(inGraph(req, {
-      $or: [
-        { name: new RegExp(`^${escapeRegex(cleanName)}$`, 'i') },
-        { aliases: cleanName.toLowerCase() }
-      ]
-    }));
+    const node = await SocialGraph.findOne(
+      inGraph(req, {
+        $or: [{ name: new RegExp(`^${escapeRegex(cleanName)}$`, 'i') }, { aliases: cleanName.toLowerCase() }],
+      }),
+    );
     if (!node) return res.status(404).json({ error: `Person "${cleanName}" not found` });
 
     let recentMessages = [];
     let memory = null;
     if (node?.senderId) {
       memory = await UserMemory.findOne(ownedMemoryQuery(req, node.senderId));
-      if (memory) recentMessages = await Message.find(conversationMessages(memory.ownerId, node.senderId)).sort({ timestamp: -1 }).limit(40);
+      if (memory)
+        recentMessages = await Message.find(conversationMessages(memory.ownerId, node.senderId))
+          .sort({ timestamp: -1 })
+          .limit(40);
     } else if (node?.instagramHandle) {
       const u = node.instagramHandle.replace(/^@/, '').toLowerCase();
       memory = await UserMemory.findOne(inMemories(req, { username: new RegExp(`^${escapeRegex(u)}$`, 'i') }));
       if (memory?.senderId) {
-        recentMessages = await Message.find(conversationMessages(memory.ownerId, memory.senderId)).sort({ timestamp: -1 }).limit(40);
+        recentMessages = await Message.find(conversationMessages(memory.ownerId, memory.senderId))
+          .sort({ timestamp: -1 })
+          .limit(40);
       }
     }
 
     // The signed-in creator, never the original owner's name
     const creator = (await creatorIdentity(req.user._id)).name;
-    const conversationText = recentMessages.reverse().map(m => `${m.role === 'user' ? (node?.name || cleanName) : creator}: ${m.text || '[reel/media]'}`).join('\n');
+    const conversationText = recentMessages
+      .reverse()
+      .map(m => `${m.role === 'user' ? node?.name || cleanName : creator}: ${m.text || '[reel/media]'}`)
+      .join('\n');
 
     const prompt = `Analyze this Instagram conversation and existing memory for a friend of ${creator} named "${node?.name || cleanName}".
 Existing Lore: ${JSON.stringify(node?.lore || [])}
@@ -3542,17 +4441,31 @@ Generate a JSON object with:
 
 Return ONLY raw JSON.`;
 
-    const completion = await aiTask('Autofill person profile', { userId: req.user?._id, sessionId: req.params.name, tags: ['people', 'autofill'] }, () => azureOpenAI.getClient().chat.completions.create({
-      model: azureOpenAI.defaultDeployment,
-      messages: [
-        { role: 'system', content: 'You are an expert social intelligence analyzer. Output valid JSON only without markdown formatting.' },
-        { role: 'user', content: prompt }
-      ],
-      // the top model is a reasoning model: no temperature, and room to think before the JSON
-      ...completionParams(azureOpenAI.defaultDeployment, { maxTokens: 800, temperature: 0.3 }),
-    }));
+    const completion = await aiTask(
+      'Autofill person profile',
+      { userId: req.user?._id, sessionId: req.params.name, tags: ['people', 'autofill'] },
+      () =>
+        azureOpenAI.getClient().chat.completions.create({
+          model: azureOpenAI.defaultDeployment,
+          messages: [
+            {
+              role: 'system',
+              content:
+                'You are an expert social intelligence analyzer. Output valid JSON only without markdown formatting.',
+            },
+            { role: 'user', content: prompt },
+          ],
+          // the top model is a reasoning model: no temperature, and room to think before the JSON
+          ...completionParams(azureOpenAI.defaultDeployment, { maxTokens: 800, temperature: 0.3 }),
+        }),
+    );
 
-    const raw = completion.choices[0].message.content.trim().replace(/^```json/i, '').replace(/^```/i, '').replace(/```$/i, '').trim();
+    const raw = completion.choices[0].message.content
+      .trim()
+      .replace(/^```json/i, '')
+      .replace(/^```/i, '')
+      .replace(/```$/i, '')
+      .trim();
     let parsed;
     try {
       parsed = JSON.parse(raw);
@@ -3581,12 +4494,11 @@ app.post('/api/social-graph/link-id', async (req, res) => {
     const cleanUsername = cleanHandle ? cleanHandle.replace(/^@/, '').toLowerCase() : '';
 
     // 1. Find the target SocialGraph node
-    let node = await SocialGraph.findOne(inGraph(req, {
-      $or: [
-        { name: new RegExp(`^${escapeRegex(cleanName)}$`, 'i') },
-        { aliases: cleanName.toLowerCase() }
-      ]
-    }));
+    let node = await SocialGraph.findOne(
+      inGraph(req, {
+        $or: [{ name: new RegExp(`^${escapeRegex(cleanName)}$`, 'i') }, { aliases: cleanName.toLowerCase() }],
+      }),
+    );
 
     if (!node) {
       return res.status(404).json({ error: `Person "${cleanName}" not found in Social Knowledge Tree.` });
@@ -3598,14 +4510,16 @@ app.post('/api/social-graph/link-id', async (req, res) => {
       memory = await UserMemory.findOne(ownedMemoryQuery(req, senderId));
     }
     if (!memory && cleanUsername) {
-      memory = await UserMemory.findOne(inMemories(req, { username: new RegExp(`^${escapeRegex(cleanUsername)}$`, 'i') }));
+      memory = await UserMemory.findOne(
+        inMemories(req, { username: new RegExp(`^${escapeRegex(cleanUsername)}$`, 'i') }),
+      );
     }
 
     // 3. Check if there was another node created automatically from UserMemory for this handle/senderId that should be merged
     const otherMatches = [
       ...(senderId ? [{ senderId }] : []),
       ...(cleanHandle ? [{ instagramHandle: cleanHandle }] : []),
-      ...(cleanUsername ? [{ aliases: cleanUsername }] : [])
+      ...(cleanUsername ? [{ aliases: cleanUsername }] : []),
     ];
     // An empty $or is a MongoDB error, so skip the merge lookup when there is nothing to match
     const otherNode = otherMatches.length
@@ -3660,11 +4574,11 @@ app.post('/api/social-graph/link-id', async (req, res) => {
             $set: {
               username: cleanUsername,
               name: node.name,
-              nickname: node.name
+              nickname: node.name,
             },
-            $setOnInsert: { ownerId: req.user._id }
+            $setOnInsert: { ownerId: req.user._id },
           },
-          { upsert: true }
+          { upsert: true },
         );
       }
     }
@@ -3675,7 +4589,7 @@ app.post('/api/social-graph/link-id', async (req, res) => {
     res.json({
       success: true,
       message: `Linked ${node.name} with ${cleanHandle || node.senderId}`,
-      node
+      node,
     });
   } catch (err) {
     sendServerError(res, err);
@@ -3685,18 +4599,22 @@ app.post('/api/social-graph/link-id', async (req, res) => {
 // Get recent chatters from UserMemory to suggest when linking handles
 app.get('/api/social-graph/unlinked-chatters', async (req, res) => {
   try {
-    const memories = await UserMemory.find(inMemories(req, {
-      username: { $not: /^(test_|ig_tester_|catovidz$|me$|user_\d+)/i },
-      // Test sandbox senders carry a real contact's name as username, so the id is checked too
-      senderId: { $nin: ['me'], $not: /^test_/ }
-    })).sort({ lastInteraction: -1 }).limit(30);
+    const memories = await UserMemory.find(
+      inMemories(req, {
+        username: { $not: /^(test_|ig_tester_|catovidz$|me$|user_\d+)/i },
+        // Test sandbox senders carry a real contact's name as username, so the id is checked too
+        senderId: { $nin: ['me'], $not: /^test_/ },
+      }),
+    )
+      .sort({ lastInteraction: -1 })
+      .limit(30);
 
     const chatters = memories.map(m => ({
       senderId: m.senderId,
       username: m.username ? `@${m.username.replace(/^@/, '')}` : '',
       name: m.name || m.nickname || m.username,
       profilePic: m.profilePic || '',
-      lastInteraction: m.lastInteraction
+      lastInteraction: m.lastInteraction,
     }));
 
     res.json({ success: true, chatters });
@@ -3711,13 +4629,15 @@ app.delete('/api/social-graph/node/:name', async (req, res) => {
     const rawName = (req.params.name || '').trim();
     if (!rawName) return res.status(400).json({ error: 'Name is required' });
 
-    await SocialGraph.deleteMany(inGraph(req, {
-      $or: [
-        { name: new RegExp(`^${escapeRegex(rawName)}$`, 'i') },
-        { name: rawName },
-        { instagramHandle: `@${rawName.replace(/^@/, '')}` }
-      ]
-    }));
+    await SocialGraph.deleteMany(
+      inGraph(req, {
+        $or: [
+          { name: new RegExp(`^${escapeRegex(rawName)}$`, 'i') },
+          { name: rawName },
+          { instagramHandle: `@${rawName.replace(/^@/, '')}` },
+        ],
+      }),
+    );
     socialGraphService.clearCache();
     res.json({ success: true, message: `Deleted ${rawName} from database` });
   } catch (err) {
@@ -3758,17 +4678,17 @@ app.post('/api/social-graph/node/:identifier/preferences', async (req, res) => {
         $or: [
           { senderId: cleanId },
           { username: new RegExp(`^${escapeRegex(cleanHandle)}$`, 'i') },
-          { name: new RegExp(`^${escapeRegex(cleanId)}$`, 'i') }
-        ]
+          { name: new RegExp(`^${escapeRegex(cleanId)}$`, 'i') },
+        ],
       },
       {
         $set: {
           ...(typeof finalAiEnabled === 'boolean' ? { aiEnabled: finalAiEnabled } : {}),
           ...(typeof finalReplyMessages === 'boolean' ? { replyToMessages: finalReplyMessages } : {}),
           ...(typeof finalReplyReels === 'boolean' ? { replyToReelsAndPosts: finalReplyReels } : {}),
-          ...handoffReset
-        }
-      }
+          ...handoffReset,
+        },
+      },
     );
 
     // Update SocialGraph if present
@@ -3779,8 +4699,8 @@ app.post('/api/social-graph/node/:identifier/preferences', async (req, res) => {
           { senderId: cleanId },
           { instagramHandle: new RegExp(`^@?${escapeRegex(cleanHandle)}$`, 'i') },
           { name: new RegExp(`^${escapeRegex(cleanId)}$`, 'i') },
-          { aliases: cleanHandle.toLowerCase() }
-        ]
+          { aliases: cleanHandle.toLowerCase() },
+        ],
       },
       {
         $set: {
@@ -3788,9 +4708,9 @@ app.post('/api/social-graph/node/:identifier/preferences', async (req, res) => {
           ...(typeof finalReplyMessages === 'boolean' ? { replyToMessages: finalReplyMessages } : {}),
           ...(typeof finalReplyReels === 'boolean' ? { replyToReelsAndPosts: finalReplyReels } : {}),
           ...(typeof autoSendReels === 'boolean' ? { autoSendReels } : {}),
-          ...(typeof isFavourite === 'boolean' ? { isFavourite } : {})
-        }
-      }
+          ...(typeof isFavourite === 'boolean' ? { isFavourite } : {}),
+        },
+      },
     );
 
     // The chat rules follow the switch (so it works from the person page, Controls, anywhere): "only selected
@@ -3798,12 +4718,37 @@ app.post('/api/social-graph/node/:identifier/preferences', async (req, res) => {
     let routing = null;
     if (modePrefs) {
       const [mems, people, config] = await Promise.all([
-        UserMemory.find({ ...memoryOwner, $or: [{ senderId: cleanId }, { username: new RegExp(`^${escapeRegex(cleanHandle)}$`, 'i') }, { name: new RegExp(`^${escapeRegex(cleanId)}$`, 'i') }] }, { senderId: 1 }).lean(),
-        SocialGraph.find({ $and: [graphOwner], $or: [{ senderId: cleanId }, { instagramHandle: new RegExp(`^@?${escapeRegex(cleanHandle)}$`, 'i') }, { name: new RegExp(`^${escapeRegex(cleanId)}$`, 'i') }, { aliases: cleanHandle.toLowerCase() }] }, { senderId: 1, name: 1, instagramHandle: 1 }).lean(),
+        UserMemory.find(
+          {
+            ...memoryOwner,
+            $or: [
+              { senderId: cleanId },
+              { username: new RegExp(`^${escapeRegex(cleanHandle)}$`, 'i') },
+              { name: new RegExp(`^${escapeRegex(cleanId)}$`, 'i') },
+            ],
+          },
+          { senderId: 1 },
+        ).lean(),
+        SocialGraph.find(
+          {
+            $and: [graphOwner],
+            $or: [
+              { senderId: cleanId },
+              { instagramHandle: new RegExp(`^@?${escapeRegex(cleanHandle)}$`, 'i') },
+              { name: new RegExp(`^${escapeRegex(cleanId)}$`, 'i') },
+              { aliases: cleanHandle.toLowerCase() },
+            ],
+          },
+          { senderId: 1, name: 1, instagramHandle: 1 },
+        ).lean(),
         findOwnPersona(req),
       ]);
       const senderIds = [...mems.map(m => m.senderId), ...people.map(n => n.senderId)];
-      const otherKeys = people.flatMap(n => [String(n._id), n.instagramHandle ? n.instagramHandle.replace(/^@/, '').toLowerCase() : '', n.name ? n.name.toLowerCase().replace(/[^a-z0-9]/g, '_') : '']);
+      const otherKeys = people.flatMap(n => [
+        String(n._id),
+        n.instagramHandle ? n.instagramHandle.replace(/^@/, '').toLowerCase() : '',
+        n.name ? n.name.toLowerCase().replace(/[^a-z0-9]/g, '_') : '',
+      ]);
       const change = routingAfterMode(config, { senderIds, otherKeys }, modePrefs.aiEnabled);
       if (change && config) {
         // Only the changed lists are written (no whole-document save): two quick toggles, or a mode
@@ -3812,7 +4757,13 @@ app.post('/api/social-graph/node/:identifier/preferences', async (req, res) => {
         await PersonaConfig.updateOne({ _id: config._id }, { $set: change });
         await redisService.invalidatePersonaConfig();
       }
-      if (config) routing = { chatMode: config.chatMode, includedContactIds: config.includedContactIds || [], excludedContactIds: config.excludedContactIds || [], globalBotActive: config.globalBotActive !== false };
+      if (config)
+        routing = {
+          chatMode: config.chatMode,
+          includedContactIds: config.includedContactIds || [],
+          excludedContactIds: config.excludedContactIds || [],
+          globalBotActive: config.globalBotActive !== false,
+        };
     }
 
     socialGraphService.clearCache();
@@ -3822,10 +4773,10 @@ app.post('/api/social-graph/node/:identifier/preferences', async (req, res) => {
         aiEnabled: finalAiEnabled,
         replyToMessages: finalReplyMessages,
         replyToReelsAndPosts: finalReplyReels,
-        autoSendReels
+        autoSendReels,
       },
       // the chat rules after this change, so every open page shows the same state
-      routing
+      routing,
     });
   } catch (err) {
     sendServerError(res, err);
@@ -3836,13 +4787,15 @@ app.post('/api/social-graph/node/:identifier/preferences', async (req, res) => {
 app.post('/api/social-graph/ai-interview', async (req, res) => {
   try {
     const { userInput, existingNode, autoSave } = req.body || {};
-    if (userInput != null && typeof userInput !== 'string') return res.status(400).json({ error: 'userInput must be text.' });
+    if (userInput != null && typeof userInput !== 'string')
+      return res.status(400).json({ error: 'userInput must be text.' });
     const conversationHistory = cleanInterviewHistory(req.body.conversationHistory);
     if (!conversationHistory) return res.status(400).json({ error: 'conversationHistory must be a list of messages.' });
     if (existingNode != null && (typeof existingNode !== 'object' || Array.isArray(existingNode))) {
       return res.status(400).json({ error: 'existingNode must be an object.' });
     }
-    if (!userInput?.trim() && !conversationHistory?.length) return res.status(400).json({ error: 'Say something about the person first.' });
+    if (!userInput?.trim() && !conversationHistory?.length)
+      return res.status(400).json({ error: 'Say something about the person first.' });
     const interviewResult = await azureOpenAI.interviewPersonForSocialTree({
       conversationHistory,
       // "@handle" tags become "Name (@handle)" so the right person is linked as a connection
@@ -3854,19 +4807,25 @@ app.post('/api/social-graph/ai-interview', async (req, res) => {
     // Handle automated duplicate merging in DB
     if (Array.isArray(interviewResult.duplicateNamesToDelete) && interviewResult.duplicateNamesToDelete.length > 0) {
       console.log('🗑️ AI identified duplicate names to remove from DB:', interviewResult.duplicateNamesToDelete);
-      const queryList = interviewResult.duplicateNamesToDelete.filter(n => typeof n === 'string').map(n => n.trim()).filter(Boolean);
+      const queryList = interviewResult.duplicateNamesToDelete
+        .filter(n => typeof n === 'string')
+        .map(n => n.trim())
+        .filter(Boolean);
       const regexList = queryList.map(n => new RegExp(`^${escapeRegex(n)}$`, 'i'));
 
-      await SocialGraph.deleteMany(inGraph(req, {
-        $or: [
-          { name: { $in: regexList } },
-          { name: { $in: queryList } }
-        ]
-      }));
+      await SocialGraph.deleteMany(
+        inGraph(req, {
+          $or: [{ name: { $in: regexList } }, { name: { $in: queryList } }],
+        }),
+      );
       socialGraphService.clearCache();
     }
 
-    if (interviewResult.isComplete && (autoSave || interviewResult.duplicateNamesToDelete?.length) && interviewResult.node?.name) {
+    if (
+      interviewResult.isComplete &&
+      (autoSave || interviewResult.duplicateNamesToDelete?.length) &&
+      interviewResult.node?.name
+    ) {
       const node = interviewResult.node;
       await SocialGraph.findOneAndUpdate(
         inGraph(req, { name: new RegExp(`^${escapeRegex(node.name.trim())}$`, 'i') }),
@@ -3881,10 +4840,10 @@ app.post('/api/social-graph/ai-interview', async (req, res) => {
             lore: node.lore || [],
             roastStyle: node.roastStyle || '',
             connections: node.connections || [],
-            updatedAt: new Date()
-          }
+            updatedAt: new Date(),
+          },
         },
-        { upsert: true, returnDocument: 'after' }
+        { upsert: true, returnDocument: 'after' },
       );
       socialGraphService.clearCache();
     }
@@ -3914,9 +4873,12 @@ app.listen(PORT, '0.0.0.0', () => {
   console.log(`======================================================\n`);
 
   // Seed & train social knowledge tree
-  socialGraphService.seedInitialGraph().then(() => {
-    return socialGraphService.trainGraphFromDB(UserMemory, Message);
-  }).catch(e => console.error('❌ SocialGraph init error:', e.message));
+  socialGraphService
+    .seedInitialGraph()
+    .then(() => {
+      return socialGraphService.trainGraphFromDB(UserMemory, Message);
+    })
+    .catch(e => console.error('❌ SocialGraph init error:', e.message));
 
   // Banner photos ready before anyone asks: each art style's list (dark and light) is fetched one at a time,
   // 20 s apart, after startup. Lists already saved in the database are reused without calling Unsplash,
@@ -3924,10 +4886,16 @@ app.listen(PORT, '0.0.0.0', () => {
   if (process.env.NODE_ENV !== 'test') {
     const warm = Object.keys(UNSPLASH_TOPICS).filter(t => !t.startsWith('tone-'));
     warm.forEach((topic, i) => {
-      setTimeout(() => {
-        if (unsplashCache.isBlocked()) return;
-        unsplashCache.getPhotos(topic).then(p => p.length && console.log(`🖼️ Banners ready: ${topic} (${p.length})`)).catch(() => {});
-      }, 15_000 + i * 20_000).unref?.();
+      setTimeout(
+        () => {
+          if (unsplashCache.isBlocked()) return;
+          unsplashCache
+            .getPhotos(topic)
+            .then(p => p.length && console.log(`🖼️ Banners ready: ${topic} (${p.length})`))
+            .catch(() => {});
+        },
+        15_000 + i * 20_000,
+      ).unref?.();
     });
   }
 
@@ -3938,9 +4906,14 @@ app.listen(PORT, '0.0.0.0', () => {
   // so the server calls its own public address every 10 minutes to stay awake
   if (process.env.RENDER_EXTERNAL_URL) {
     const pingUrl = `${process.env.RENDER_EXTERNAL_URL.replace(/\/+$/, '')}/api/status`;
-    setInterval(() => {
-      require('axios').get(pingUrl, { timeout: 20000 }).catch(e => console.warn('Keep-awake ping failed:', e.message));
-    }, 10 * 60 * 1000).unref();
+    setInterval(
+      () => {
+        require('axios')
+          .get(pingUrl, { timeout: 20000 })
+          .catch(e => console.warn('Keep-awake ping failed:', e.message));
+      },
+      10 * 60 * 1000,
+    ).unref();
   }
 
   // Start 5-6 hr follow-up reminder scheduler

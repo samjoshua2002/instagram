@@ -156,6 +156,7 @@ export default function Sidebar() {
       { href: '/controls', label: 'Chat Rules', icon: Sliders },
       { href: '/settings', label: 'Persona & AI Model', icon: UserCheck },
       { href: '/voice', label: 'Voice Check', icon: AudioLines },
+      { href: '/automations', label: 'Automations', icon: Zap },
       on('ragKnowledgeBase') && { href: '/documents', label: 'Document Vault (RAG)', icon: FileText },
       on('mediaStickerVault') && { href: '/vault', label: 'Media Vault', icon: ImageIcon },
     ],

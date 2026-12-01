@@ -147,6 +147,12 @@ const UserMemorySchema = new mongoose.Schema({
     type: Date,
     default: Date.now,
   },
+  // The ig.me link that brought them into the chat (?ref=...), latest one
+  referral: {
+    ref: { type: String, default: '' },
+    source: { type: String, default: '' },
+    at: { type: Date, default: null },
+  },
   lastReminderSentAt: {
     type: Date,
     default: null,
