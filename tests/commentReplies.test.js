@@ -196,3 +196,15 @@ test('the description suggestion is built from the caption, in the owner voice',
   assert.match(msgs[1].content, /favourite anime/);
   assert.match(msgs[0].content, /JSON/);
 });
+
+test("with the owner's real voice, the reply copies it and generic tone rules are dropped", () => {
+  const { promptFor } = require('../lib/commentPrompt');
+  const config = { accountType: 'personal', creatorName: 'Sam', toneGuidelines: 'Always casual lowercase.' };
+  const event = { fromUsername: 'fan', text: 'Bye lol' };
+  const withVoice = promptFor({ config, event, caption: '', knowledge: '', voiceBlock: 'You: 3 words per message, 11% start lowercase\nyou: Good night' });
+  assert.match(withVoice[0].content, /HOW YOU REALLY TEXT/);
+  assert.match(withVoice[0].content, /Good night/);
+  assert.doesNotMatch(withVoice[0].content, /Always casual lowercase/);
+  const without = promptFor({ config, event, caption: '', knowledge: '' });
+  assert.match(without[0].content, /Always casual lowercase/);
+});

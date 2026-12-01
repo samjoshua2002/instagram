@@ -28,7 +28,8 @@ const {
 const DEFAULT_CODE_WORD_REPLY = 'Sent you a DM 💌';
 
 const MAX_COMMENT_REPLIES_PER_HOUR = Number(process.env.MAX_COMMENT_REPLIES_PER_HOUR) || 60;
-const FAST = () => process.env.FAST_MODEL || 'gpt-5.4-mini';
+const { TOP_MODEL } = require('./models');
+const voiceService = require('./voiceService');
 const limiter = createHourlyLimiter(MAX_COMMENT_REPLIES_PER_HOUR);
 
 async function claim(event, ownerId) {
@@ -100,16 +101,18 @@ async function handleComment(event, context) {
     }
     if (!aiReplies) return finish(record, { status: 'skipped', reason: 'no code word, and AI comment replies are off' });
 
-    const [media, rag] = await Promise.all([
+    const [media, rag, voice] = await Promise.all([
       event.mediaId ? instagramService.getMediaInfo(event.mediaId, creatorAccessToken) : null,
       features.enabledFeatures?.ragKnowledgeBase && ownerUser?._id
         ? ragService.retrieve({ ownerId: ownerUser._id, incomingText: event.text }).catch(() => null)
         : null,
+      // The owner's real texting voice, learned from their own messages (same as DM replies)
+      voiceService.getVoiceBlock({ ownerId, contactId: event.fromId, creatorName: config.creatorName || 'You', incomingText: event.text }),
     ]);
     const decision = parseCommentDecision(
       await ai.jsonWithFallback(
-        FAST(),
-        promptFor({ config, event, caption: media?.caption || '', knowledge: rag?.context || '', postNotes: post?.instructions || '' }),
+        TOP_MODEL,
+        promptFor({ config, event, caption: media?.caption || '', knowledge: rag?.context || '', postNotes: post?.instructions || '', voiceBlock: voice?.block || '' }),
       ),
     );
     if (decision.skip) return finish(record, { status: 'skipped', reason: 'AI chose not to reply', needsOwner: decision.needsOwner });
