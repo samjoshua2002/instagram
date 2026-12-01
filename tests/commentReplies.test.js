@@ -208,3 +208,25 @@ test("with the owner's real voice, the reply copies it and generic tone rules ar
   const without = promptFor({ config, event, caption: '', knowledge: '' });
   assert.match(without[0].content, /Always casual lowercase/);
 });
+
+test('a known commenter: who they are goes in, private DM details never do', () => {
+  const { personForComment, promptFor } = require('../lib/commentPrompt');
+  const block = personForComment({
+    name: 'Lucky', nickname: 'luckz', relationshipType: 'close friend', roastStyle: 'roast each other',
+    insideJokes: ['the pani puri incident'], rollingSummary: 'Talked about his exams', facts: [{ fact: 'Lives in Chennai' }],
+  });
+  assert.match(block, /Lucky/);
+  assert.match(block, /close friend/);
+  assert.match(block, /pani puri/);
+  const p = promptFor({ config: { accountType: 'personal', creatorName: 'Sam' }, event: { fromUsername: 'lucky', text: 'nice' }, caption: '', knowledge: '', person: block });
+  assert.match(p[0].content, /You know this person/);
+  assert.match(p[0].content, /never mention anything private/i);
+  assert.match(p[1].content, /Lucky/);
+});
+
+test('a new commenter gets no person block', () => {
+  const { personForComment, promptFor } = require('../lib/commentPrompt');
+  assert.equal(personForComment(null), '');
+  const p = promptFor({ config: { accountType: 'personal', creatorName: 'Sam' }, event: { fromUsername: 'new', text: 'hi' }, caption: '', knowledge: '' });
+  assert.doesNotMatch(p[0].content, /You know this person/);
+});
