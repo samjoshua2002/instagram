@@ -4919,6 +4919,8 @@ app.listen(PORT, '0.0.0.0', () => {
   // Start 5-6 hr follow-up reminder scheduler
   reminderService.startScheduler(15);
   checkInService.startScheduler(20);
+  // Comments: checked every few minutes until Meta sends comment webhooks (needs Advanced Access)
+  require('./services/commentPoller').startScheduler(loadReplyContext);
   require('./services/voiceAudit').startScheduler(6);
   memoryIndexService.startScheduler();
   require('./services/memoryAgent').startScheduler();

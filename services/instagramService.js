@@ -472,6 +472,26 @@ class InstagramService {
     }
   }
 
+  /** The latest top-level comments on a post or reel (newest first), or [] when refused. */
+  async listComments(mediaId, token, limit = 25) {
+    try {
+      const res = await withRetry(
+        () => axios.get(`${graphBaseUrl(token)}/${encodeURIComponent(mediaId)}/comments`, {
+          params: { fields: 'id,text,from,timestamp', limit },
+          headers: authHeaders(token),
+          timeout: TIMEOUT_MS,
+        }),
+        2,
+        `listComments → ${mediaId}`,
+        { method: 'GET' },
+      );
+      return Array.isArray(res.data?.data) ? res.data.data : [];
+    } catch (err) {
+      console.warn('⚠️ [Comments] Could not read comments:', err.response?.data?.error?.message || err.message);
+      return [];
+    }
+  }
+
   /** Caption and type of the post or reel (null when Instagram doesn't give them). */
   async getMediaInfo(mediaId, token) {
     try {
