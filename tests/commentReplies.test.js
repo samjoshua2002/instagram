@@ -175,7 +175,24 @@ test('each post is grouped: needs you, automated, general settings, or off', () 
   const { postStatus } = require('../lib/commentEvents');
   assert.equal(postStatus({ mode: 'off' }, { needsYou: 3 }), 'off');
   assert.equal(postStatus({ mode: 'auto' }, { needsYou: 1 }), 'needs_you');
-  assert.equal(postStatus({ mode: 'auto', instructions: 'Price 499' }, {}), 'automated');
-  assert.equal(postStatus(null, { codeWords: 1 }), 'automated');
-  assert.equal(postStatus(null, {}), 'general');
+  assert.equal(postStatus({ mode: 'auto', instructions: 'Price 499' }, {}), 'custom');
+  assert.equal(postStatus(null, { codeWords: 1 }), 'custom');
+  assert.equal(postStatus(null, {}), 'auto');
+});
+
+test('post statuses: off, needs you, customized, or automatic', () => {
+  const { postStatus } = require('../lib/commentEvents');
+  assert.equal(postStatus({ mode: 'auto', instructions: 'x' }, { needsYou: 2 }), 'needs_you');
+  assert.equal(postStatus({ mode: 'auto', instructions: 'Price 499' }, {}), 'custom');
+  assert.equal(postStatus(null, { codeWords: 1 }), 'custom');
+  assert.equal(postStatus(null, {}), 'auto');
+  assert.equal(postStatus({ mode: 'off' }, {}), 'off');
+});
+
+test('the description suggestion is built from the caption, in the owner voice', () => {
+  const { suggestPrompt } = require('../lib/commentPrompt');
+  const msgs = suggestPrompt({ config: { creatorName: 'Sam', accountType: 'personal' }, caption: "What's your favourite anime?", kind: 'post' });
+  assert.match(msgs[0].content, /Sam/);
+  assert.match(msgs[1].content, /favourite anime/);
+  assert.match(msgs[0].content, /JSON/);
 });

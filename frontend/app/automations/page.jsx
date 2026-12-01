@@ -1,9 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
 import { motion } from 'framer-motion';
-import { Zap, Images, KeyRound, MessageSquareText, SlidersHorizontal } from 'lucide-react';
+import { Zap, Images, KeyRound, MessageSquareText } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { enterMotion } from '../lib/motion';
 import { isFeatureOn } from '../lib/workspaceFeatures';
@@ -51,22 +50,12 @@ function RecentComments({ API_BASE }) {
   );
 }
 
-function FeatureState({ workspaceFeatures }) {
-  const parts = [
-    ['Comment replies', 'commentReplies'],
-    ['Code words', 'commentCodeWords'],
-  ].map(([label, key]) => `${label} ${isFeatureOn(workspaceFeatures, key) ? 'on' : 'off'}`);
-  return (
-    <p className="au-state">
-      {parts.join(' · ')}
-      <Link href="/settings/features" className="au-state-link"><SlidersHorizontal size={13} /> Turn on or off in Settings → Features</Link>
-    </p>
-  );
-}
-
 export default function AutomationsPage() {
-  const { API_BASE, showToast, workspaceFeatures } = useApp();
+  const { API_BASE, showToast, workspaceFeatures, updateWorkspaceFeatures } = useApp();
   const [tab, setTab] = useState('posts');
+  const repliesOn = isFeatureOn(workspaceFeatures, 'commentReplies');
+  const codeWordsOn = isFeatureOn(workspaceFeatures, 'commentCodeWords');
+  const turnOn = key => () => updateWorkspaceFeatures({ enabledFeatures: { [key]: true } });
 
   return (
     <motion.div {...enterMotion} className="page-container split-page spx-page has-hero au">
@@ -77,7 +66,6 @@ export default function AutomationsPage() {
         title="Automations"
         desc="Set up what happens on your posts and reels: describe each one so the AI can answer and guide people, and add code words that send your link or file by DM."
       />
-      <FeatureState workspaceFeatures={workspaceFeatures} />
       <div className="au-tabs" role="tablist">
         {TABS.map(([id, label, Icon]) => (
           <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>
@@ -88,13 +76,18 @@ export default function AutomationsPage() {
       <section className="split-card au-tab-body" role="tabpanel">
         {tab === 'posts' && (
           <>
-            <p className="au-desc">Pick a post to switch it off, describe it for the AI, or give it its own code words. Posts the AI couldn’t answer for are under “Needs you”.</p>
-            <PostSettings API_BASE={API_BASE} showToast={showToast} />
+            <PostSettings API_BASE={API_BASE} showToast={showToast} isMasterOn={repliesOn} onTurnMasterOn={turnOn('commentReplies')} />
           </>
         )}
         {tab === 'codewords' && (
           <>
-            <p className="au-desc">These work on every post. Someone comments the word, they get your link or file in their DMs. For one post only, add it on that post instead.</p>
+            {codeWordsOn ? (
+              <p className="au-banner on">✅ Code words work on <b>every post</b>. Someone comments the word, they get your link or file by DM. For one post only, add it on that post.</p>
+            ) : (
+              <p className="au-banner off">⏸ Code words are <b>off</b> (switched off in Feature Store).
+                <button type="button" className="au-add" onClick={turnOn('commentCodeWords')}>Turn on</button>
+              </p>
+            )}
             <CodeWords API_BASE={API_BASE} showToast={showToast} />
           </>
         )}

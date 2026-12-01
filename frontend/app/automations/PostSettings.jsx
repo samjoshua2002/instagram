@@ -1,45 +1,63 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ExternalLink, Film, Image as ImageIcon } from 'lucide-react';
+import { Film, Image as ImageIcon, Sparkles, X, ExternalLink } from 'lucide-react';
 import { Switch } from '../components/ui/switch';
 import CodeWords from './CodeWords';
 
 /**
- * Every post and reel with its own automation: on/off, a description the AI uses to answer, explain
- * and guide people in the comments, and its own code words. Grouped by status so the posts that
- * need you come first.
+ * Posts & reels, kept simple:
+ *  - The "Comment replies" switch in Feature Store is the main switch. On (the default): every post
+ *    is answered automatically. Off: no post is answered, and this page says so.
+ *  - Each post card has its own switch to turn just that post off.
+ *  - Tap a post to tell the AI about it (✨ fills it from the caption) and add a code word.
  */
-const GROUPS = [
+const FILTERS = [
   ['all', 'All'],
   ['needs_you', 'Needs you'],
-  ['automated', 'Automated'],
-  ['general', 'General settings'],
+  ['custom', 'Customized'],
   ['off', 'Off'],
 ];
-const STATUS = {
+const BADGE = {
   needs_you: ['need', 'Needs you'],
-  automated: ['auto', 'Automated'],
-  general: ['', 'General settings'],
+  custom: ['auto', 'Customized'],
+  auto: ['', 'Automatic'],
   off: ['', 'Off'],
 };
-const KINDS = [['all', 'Posts & reels'], ['reel', 'Reels'], ['post', 'Posts']];
 
-function PostPanel({ post, API_BASE, showToast, onSaved }) {
-  const [instructions, setInstructions] = useState(post.instructions);
+function Thumb({ post, small }) {
+  if (post.thumbnail) return <img src={post.thumbnail} alt="" loading="lazy" className={small ? 'au-thumb-sm' : undefined} />;
+  const Icon = post.kind === 'reel' ? Film : ImageIcon;
+  return <div className={`au-thumb${small ? ' au-thumb-sm' : ''}`}><Icon size={small ? 18 : 28} /></div>;
+}
+
+function PostEditor({ post, API_BASE, showToast, onSaved, onClose }) {
+  const [notes, setNotes] = useState(post.instructions);
   const [isSaving, setIsSaving] = useState(false);
+  const [isSuggesting, setIsSuggesting] = useState(false);
 
-  const save = async changes => {
+  const handleSuggest = async () => {
+    setIsSuggesting(true);
+    const res = await fetch(`${API_BASE}/api/comments/posts/${post.id}/suggest`, { method: 'POST' }).catch(() => null);
+    const data = await res?.json().catch(() => ({}));
+    setIsSuggesting(false);
+    if (!res?.ok) {
+      showToast?.(data?.error || 'Could not write a suggestion. Try again.', 'error');
+      return;
+    }
+    setNotes(data.suggestion);
+  };
+
+  const handleSave = async () => {
     setIsSaving(true);
     const res = await fetch(`${API_BASE}/api/comments/posts/${post.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(changes),
+      body: JSON.stringify({ instructions: notes }),
     }).catch(() => null);
     setIsSaving(false);
-    const data = await res?.json().catch(() => ({}));
     if (!res?.ok) {
-      showToast?.(data?.error || 'Could not save. Try again.', 'error');
+      showToast?.('Could not save. Try again.', 'error');
       return;
     }
     showToast?.('Saved', 'success');
@@ -48,59 +66,65 @@ function PostPanel({ post, API_BASE, showToast, onSaved }) {
 
   return (
     <div className="au-panel">
-      <div className="au-head">
-        <b>{post.kind === 'reel' ? 'Reel' : 'Post'} automation</b>
-        <label className="au-switch">
-          <span>{post.mode === 'off' ? 'Off' : 'On'}</span>
-          <Switch checked={post.mode !== 'off'} onCheckedChange={on => save({ mode: on ? 'auto' : 'off' })} aria-label="Automation for this post on or off" />
-        </label>
+      <div className="au-editor-head">
+        <Thumb post={post} small />
+        <p>{post.caption || 'No caption'}</p>
+        {post.permalink ? <a href={post.permalink} target="_blank" rel="noopener noreferrer" aria-label="Open on Instagram"><ExternalLink size={15} /></a> : null}
+        <button type="button" className="au-del" onClick={onClose} aria-label="Close"><X size={16} /></button>
       </div>
-      <label className="au-label" htmlFor={`notes-${post.id}`}>About this post: what it is, price, how to get it, steps, common questions. The AI uses this to answer and guide people.</label>
-      <div className="au-form">
+
+      <div className="au-step">
+        <div className="au-step-head">
+          <b>1. What should the AI know about this {post.kind === 'reel' ? 'reel' : 'post'}?</b>
+          <button type="button" className="au-magic" onClick={handleSuggest} disabled={isSuggesting}>
+            <Sparkles size={14} /> {isSuggesting ? 'Writing…' : 'Fill automatically'}
+          </button>
+        </div>
         <textarea
-          id={`notes-${post.id}`}
+          className="au-notes"
           maxLength={2000}
-          value={instructions}
-          onChange={e => setInstructions(e.target.value)}
-          placeholder={'e.g. Free Lightroom preset pack. Comment PRESET to get it. Works on phone and desktop: open Lightroom > Presets > Import. Questions about the song: "Night Drive" by Mono.'}
+          value={notes}
+          onChange={e => setNotes(e.target.value)}
+          placeholder="Tap “Fill automatically”, or write a few lines: what it is, how to get it, what people ask."
         />
-        <button type="button" className="au-add" disabled={isSaving || instructions === post.instructions} onClick={() => save({ instructions })}>
-          {isSaving ? 'Saving…' : 'Save description'}
+        <button type="button" className="au-add" disabled={isSaving || notes === post.instructions} onClick={handleSave}>
+          {isSaving ? 'Saving…' : 'Save'}
         </button>
       </div>
-      <b className="au-sub">Code words for this {post.kind === 'reel' ? 'reel' : 'post'}</b>
-      <CodeWords API_BASE={API_BASE} showToast={showToast} mediaId={post.id} />
+
+      <div className="au-step">
+        <b>2. Send something when people comment a word <span className="au-muted">(optional)</span></b>
+        <CodeWords API_BASE={API_BASE} showToast={showToast} mediaId={post.id} />
+      </div>
     </div>
   );
 }
 
-function PostCard({ post, isOpen, onOpen }) {
-  const [badgeClass, badgeLabel] = STATUS[post.status] || STATUS.general;
+function PostCard({ post, isSelected, isMasterOn, onSelect, onToggle }) {
+  const [badgeClass, badgeLabel] = BADGE[post.status] || BADGE.auto;
+  const isOn = isMasterOn && post.mode !== 'off';
   return (
-    <article className={`au-post${isOpen ? ' open' : ''}`}>
-      {post.thumbnail ? <img src={post.thumbnail} alt="" loading="lazy" /> : <div className="au-thumb">{post.kind === 'reel' ? <Film size={28} /> : <ImageIcon size={28} />}</div>}
+    <article className={`au-post${isSelected ? ' open' : ''}${isOn ? '' : ' dim'}`}>
+      <button type="button" className="au-post-pick" onClick={onSelect} aria-label={`Customize: ${post.caption || 'post'}`}>
+        <Thumb post={post} />
+      </button>
       <div className="au-post-body">
-        <div className="au-badges">
-          <span className={`au-badge ${badgeClass}`}>{badgeLabel}{post.status === 'needs_you' ? ` · ${post.needsYou}` : ''}</span>
-          <span className="au-badge">{post.kind === 'reel' ? 'Reel' : 'Post'}</span>
-          {post.codeWords ? <span className="au-badge">{post.codeWords} code word{post.codeWords > 1 ? 's' : ''}</span> : null}
+        <div className="au-post-top">
+          <span className={`au-badge ${badgeClass}`}>{isMasterOn ? badgeLabel : 'Off'}{post.status === 'needs_you' && isMasterOn ? ` · ${post.needsYou}` : ''}</span>
+          <Switch checked={isOn} disabled={!isMasterOn} onCheckedChange={onToggle} aria-label="Automatic replies for this post" />
         </div>
         <p>{post.caption || 'No caption'}</p>
-        <div className="au-post-foot">
-          <span className="au-muted">{post.comments ?? 0} comments · {post.handled} answered</span>
-          {post.permalink ? <a href={post.permalink} target="_blank" rel="noopener noreferrer" aria-label="Open on Instagram"><ExternalLink size={14} /></a> : null}
-        </div>
-        <button type="button" className="au-edit" onClick={onOpen} aria-expanded={isOpen}>{isOpen ? 'Close' : 'Set up'}</button>
+        <span className="au-muted">{post.comments ?? 0} comments · {post.handled} answered</span>
+        <button type="button" className="au-edit" onClick={onSelect}>{isSelected ? 'Close' : 'Customize'}</button>
       </div>
     </article>
   );
 }
 
-export default function PostSettings({ API_BASE, showToast }) {
+export default function PostSettings({ API_BASE, showToast, isMasterOn, onTurnMasterOn }) {
   const [data, setData] = useState(null);
-  const [group, setGroup] = useState('all');
-  const [kind, setKind] = useState('all');
-  const [openId, setOpenId] = useState(null);
+  const [filter, setFilter] = useState('all');
+  const [selectedId, setSelectedId] = useState(null);
 
   const load = useCallback(
     () => fetch(`${API_BASE}/api/comments/posts`).then(r => (r.ok ? r.json() : { posts: [] })).then(setData).catch(() => setData({ posts: [] })),
@@ -109,29 +133,56 @@ export default function PostSettings({ API_BASE, showToast }) {
   useEffect(() => { load(); }, [load]);
 
   const posts = data?.posts || [];
-  const counts = useMemo(() => Object.fromEntries(GROUPS.map(([g]) => [g, g === 'all' ? posts.length : posts.filter(p => p.status === g).length])), [posts]);
-  const shown = posts.filter(p => (group === 'all' || p.status === group) && (kind === 'all' || (kind === 'reel' ? p.kind === 'reel' : p.kind !== 'reel')));
-  const open = posts.find(p => p.id === openId);
+  const counts = useMemo(() => Object.fromEntries(FILTERS.map(([f]) => [f, f === 'all' ? posts.length : posts.filter(p => p.status === f).length])), [posts]);
+  const shown = filter === 'all' ? posts : posts.filter(p => p.status === filter);
+  const selected = posts.find(p => p.id === selectedId);
+
+  const handleToggle = post => async on => {
+    const res = await fetch(`${API_BASE}/api/comments/posts/${post.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: on ? 'auto' : 'off' }),
+    }).catch(() => null);
+    if (!res?.ok) showToast?.('Could not save. Try again.', 'error');
+    load();
+  };
+
+  const banner = isMasterOn ? (
+    <p className="au-banner on">✅ Replies are <b>on for all your posts</b>. Turn a single post off with its switch, or tap a post to customize it.</p>
+  ) : (
+    <p className="au-banner off">
+      ⏸ Comment replies are <b>off for every post</b> (switched off in Feature Store).
+      <button type="button" className="au-add" onClick={onTurnMasterOn}>Turn on for all posts</button>
+    </p>
+  );
 
   if (!data) return <p className="au-muted">Loading your posts…</p>;
   if (data.connected === false) return <p className="au-muted">Connect Instagram to see your posts and reels here.</p>;
-  if (!posts.length) return <p className="au-muted">No posts found. If you have posts, reconnect Instagram so the app can read them.</p>;
+  if (!posts.length) return <>{banner}<p className="au-muted">No posts found. If you have posts, reconnect Instagram so the app can read them.</p></>;
 
   return (
     <div className="au-posts">
-      <div className="au-filter" role="group" aria-label="Filter by status">
-        {GROUPS.map(([g, label]) => (
-          <button key={g} type="button" className={group === g ? 'on' : ''} onClick={() => setGroup(g)}>{label} ({counts[g]})</button>
-        ))}
-        <span className="au-gap" />
-        {KINDS.map(([k, label]) => (
-          <button key={k} type="button" className={kind === k ? 'on' : ''} onClick={() => setKind(k)}>{label}</button>
+      {banner}
+      <div className="au-filter" role="group" aria-label="Filter posts">
+        {FILTERS.map(([f, label]) => (
+          <button key={f} type="button" className={filter === f ? 'on' : ''} onClick={() => setFilter(f)}>{label} ({counts[f]})</button>
         ))}
       </div>
-      {open ? <PostPanel key={open.id} post={open} API_BASE={API_BASE} showToast={showToast} onSaved={load} /> : null}
+      {selected ? (
+        <PostEditor key={selected.id} post={selected} API_BASE={API_BASE} showToast={showToast} onSaved={load} onClose={() => setSelectedId(null)} />
+      ) : null}
       {!shown.length ? <p className="au-muted">Nothing here.</p> : (
         <div className="au-post-grid">
-          {shown.map(p => <PostCard key={p.id} post={p} isOpen={p.id === openId} onOpen={() => setOpenId(id => (id === p.id ? null : p.id))} />)}
+          {shown.map(p => (
+            <PostCard
+              key={p.id}
+              post={p}
+              isSelected={p.id === selectedId}
+              isMasterOn={isMasterOn}
+              onSelect={() => setSelectedId(id => (id === p.id ? null : p.id))}
+              onToggle={handleToggle(p)}
+            />
+          ))}
         </div>
       )}
     </div>

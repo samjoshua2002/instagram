@@ -16,6 +16,7 @@ export default function CodeWords({ API_BASE, showToast, mediaId = '' }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [file, setFile] = useState(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [showMore, setShowMore] = useState(false);
   const fileInput = useRef(null);
   const scope = mediaId || 'all';
 
@@ -72,10 +73,16 @@ export default function CodeWords({ API_BASE, showToast, mediaId = '' }) {
   return (
     <div className="au-words">
       <form className="au-form" onSubmit={handleAdd}>
-        <input required maxLength={40} placeholder="Code word, e.g. LINK" {...field('keyword')} />
-        <input type="url" placeholder="Link to send (optional if you attach a file)" {...field('link')} />
-        <input maxLength={500} placeholder="DM text (default: Here’s the link 👇)" {...field('dmMessage')} />
-        <input maxLength={150} placeholder="Reply under the comment (default: Sent you a DM 💌)" {...field('publicReply')} />
+        <input required maxLength={40} placeholder="Word people comment, e.g. GUIDE" {...field('keyword')} />
+        <input type="url" placeholder="Link to send them (or attach a file below)" {...field('link')} />
+        {showMore ? (
+          <>
+            <input maxLength={500} placeholder="DM text (default: Here’s the link 👇)" {...field('dmMessage')} />
+            <input maxLength={150} placeholder="Reply under the comment (default: Sent you a DM 💌)" {...field('publicReply')} />
+          </>
+        ) : (
+          <button type="button" className="au-more" onClick={() => setShowMore(true)}>More options: change the DM text or the comment reply</button>
+        )}
         <label className="au-file">
           <Paperclip size={14} /> {file ? `${file.name} (${kb(file.size)})` : 'Attach a file: PDF, image or MP4, up to 15 MB'}
           <input ref={fileInput} type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.mp4" onChange={e => setFile(e.target.files?.[0] || null)} />

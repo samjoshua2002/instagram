@@ -13,7 +13,7 @@ const workspaceFeaturesSchema = new mongoose.Schema({
     mediaStickerVault: { type: Boolean, default: false },
     ragKnowledgeBase: { type: Boolean, default: false },
     leadExtraction: { type: Boolean, default: false },
-    commentReplies: { type: Boolean, default: false },
+    commentReplies: { type: Boolean, default: true },
     commentCodeWords: { type: Boolean, default: true },
     bookingScheduler: { type: Boolean, default: false },
     humanHandoffInbox: { type: Boolean, default: true },

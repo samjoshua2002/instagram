@@ -89,3 +89,26 @@
 }
 .au-tabs button.on { background: var(--color-text-primary); color: var(--color-surface); border-color: transparent; }
 .au-tab-body { display: grid; gap: 14px; margin-bottom: 32px; }
+
+/* Simple posts screen */
+.au-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0; padding: 10px 14px; border-radius: 12px; font-size: 0.88rem; color: var(--color-text-primary); }
+.au-banner.on { background: rgba(48, 164, 108, 0.12); }
+.au-banner.off { background: rgba(245, 166, 35, 0.14); }
+.au-banner .au-add { grid-column: auto; }
+.au-post.dim img, .au-post.dim .au-thumb { opacity: 0.45; }
+.au-post-pick { padding: 0; border: 0; background: none; cursor: pointer; display: block; }
+.au-post-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.au-editor-head { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 10px; }
+.au-editor-head p { margin: 0; font-size: 0.86rem; color: var(--color-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.au-editor-head a { color: var(--color-text-secondary); }
+.au-thumb-sm { width: 40px !important; height: 40px; aspect-ratio: 1; border-radius: 8px; object-fit: cover; }
+.au-step { display: grid; gap: 8px; padding-top: 6px; }
+.au-step-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.au-notes { width: 100%; min-height: 84px; resize: vertical; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--glass-border); background: var(--color-surface); color: var(--color-text-primary); font: inherit; font-size: 0.88rem; }
+.au-step > .au-add { justify-self: start; }
+.au-magic {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; border: 0; cursor: pointer;
+  font: inherit; font-size: 0.82rem; font-weight: 700; color: #fff; background: linear-gradient(135deg, #8134af, #dd2a7b 60%, #f58529);
+}
+.au-magic:disabled { opacity: 0.6; cursor: default; }
+.au-more { grid-column: 1 / -1; justify-self: start; border: 0; background: none; padding: 0; color: var(--color-text-secondary); font: inherit; font-size: 0.8rem; text-decoration: underline; cursor: pointer; }

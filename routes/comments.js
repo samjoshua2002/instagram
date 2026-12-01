@@ -10,6 +10,7 @@
  *   GET    /api/comments/recent              the last 50 comments and what the bot did (?mediaId=)
  *   GET    /api/comments/posts               your posts and reels with their automation and status
  *   PUT    /api/comments/posts/:mediaId      { mode?: 'auto'|'off', instructions? }
+ *   POST   /api/comments/posts/:mediaId/suggest  a description written from the post's caption (not saved)
  */
 const express = require('express');
 const mongoose = require('mongoose');
@@ -24,6 +25,11 @@ const { getOwnerSendToken } = require('../services/instagramTokenService');
 const codeWordFiles = require('../services/codeWordFiles');
 const { postStatus } = require('../lib/commentEvents');
 const { MAX_FILE_BYTES } = require('../lib/codeWordFileTypes');
+const { suggestPrompt } = require('../lib/commentPrompt');
+const PersonaConfig = require('../models/PersonaConfig');
+
+const FAST = () => process.env.FAST_MODEL || 'gpt-5.4-mini';
+const MAX_SUGGESTION = 600;
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_BYTES, files: 1 } });
 const NEEDS_YOU_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -225,6 +231,26 @@ router.put('/posts/:mediaId', async (req, res) => {
       { new: true, upsert: true, runValidators: true },
     ).lean();
     res.json({ post });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+router.post('/posts/:mediaId/suggest', async (req, res) => {
+  if (!MEDIA_ID.test(req.params.mediaId)) return res.status(404).json({ error: 'Post not found.' });
+  try {
+    const token = await getOwnerSendToken(req.user._id);
+    if (!token) return res.status(400).json({ error: 'Connect Instagram first.' });
+    const [media, config] = await Promise.all([
+      instagramService.getMediaInfo(req.params.mediaId, token),
+      PersonaConfig.findOne({ ownerId: req.user._id }).lean(),
+    ]);
+    if (!media?.caption?.trim()) return res.status(400).json({ error: 'This post has no caption to work from. Write a few words yourself.' });
+    const kind = media.mediaType === 'VIDEO' ? 'reel' : 'post';
+    const out = await require('../services/azureOpenAI').jsonWithFallback(FAST(), suggestPrompt({ config: config || {}, caption: media.caption, kind }));
+    const suggestion = String(out?.description || '').trim().slice(0, MAX_SUGGESTION);
+    if (!suggestion) return res.status(502).json({ error: 'Could not write a suggestion. Try again.' });
+    res.json({ suggestion });
   } catch (err) {
     fail(res, err);
   }
